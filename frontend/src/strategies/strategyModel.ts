@@ -3,6 +3,7 @@ import type {
   CatalogModel,
   CombineLogic,
   ExecutionConfig,
+  RankingSpec,
   RebalanceFrequency,
   Strategy,
   StrategyComponent,
@@ -12,8 +13,10 @@ import type {
 import {
   ALLOCATION_FIELDS,
   DEFAULT_EXECUTION,
+  RANKING_FEATURE_LABEL,
   REBALANCE_FREQUENCIES,
   isAllocationSizing,
+  percent,
   resolveAllocation,
   ROLE_LABELS,
   UNIT_PRESENTATION,
@@ -63,6 +66,7 @@ export interface Draft {
   exit_threshold: number;
   combine_window_days: number;
   execution: ExecutionConfig;
+  ranking: RankingSpec | null;
 }
 
 let sequence = 0;
@@ -85,6 +89,7 @@ export function emptyDraft(name = 'Untitled strategy'): Draft {
     exit_threshold: 1,
     combine_window_days: 1,
     execution: { ...DEFAULT_EXECUTION },
+    ranking: null,
   };
 }
 
@@ -187,13 +192,19 @@ export function draftWarnings(draft: Draft): string[] {
   const exits = draft.components.filter((component) => component.role === 'exit');
   const execution = draft.execution;
 
-  if (exits.length === 0) {
-    const protective =
-      execution.stop_loss_pct !== null ||
-      execution.take_profit_pct !== null ||
-      execution.trailing_stop_pct !== null ||
-      execution.atr_stop_multiple !== null ||
-      execution.max_holding_days !== null;
+  const protective =
+    execution.stop_loss_pct !== null ||
+    execution.take_profit_pct !== null ||
+    execution.trailing_stop_pct !== null ||
+    execution.atr_stop_multiple !== null ||
+    execution.max_holding_days !== null;
+  if (draft.ranking && protective) {
+    // Mirrors the server's warning for a ranked spec.
+    warnings.push(
+      'A name a stop, target or holding limit sells is bought back at the next monthly rebalance while it still ranks inside the hold band.',
+    );
+  }
+  if (!draft.ranking && exits.length === 0) {
     warnings.push(
       protective
         ? 'No exit signal. Positions close only on the execution criteria — that is legal, and it is what will happen.'
@@ -237,31 +248,69 @@ export function draftBlockers(draft: Draft): string[] {
   const entries = draft.components.filter((component) => component.role === 'entry');
   const exits = draft.components.filter((component) => component.role === 'exit');
 
-  if (draft.components.length === 0) {
+  if (draft.components.length === 0 && !draft.ranking) {
     blockers.push('Add at least one rule — start with an entry signal from the catalogue.');
     return blockers;
   }
-  if (entries.length === 0) {
-    blockers.push(
-      draft.components.every((component) => component.role === 'filter')
-        ? 'Filters only gate entries — add an entry signal, or nothing will ever open a position.'
-        : 'No entry signal: add one, or nothing will ever open a position.',
-    );
-  }
-  if (draft.entry_logic === 'weighted' && entries.length > 0) {
-    const available = entries.reduce((total, component) => total + component.weight, 0);
-    if (draft.entry_threshold > available) {
+  if (draft.ranking) {
+    if (draft.components.length > 0) {
       blockers.push(
-        `Entry threshold ${draft.entry_threshold} is above the ${available} of weight available, so entries can never fire.`,
+        'Ranking strategies use cross-sectional ranks instead of rule components — remove all components.',
       );
     }
-  }
-  if (draft.exit_logic === 'weighted' && exits.length > 0) {
-    const available = exits.reduce((total, component) => total + component.weight, 0);
-    if (draft.exit_threshold > available) {
+    if (draft.entry_logic === 'weighted' || draft.exit_logic === 'weighted') {
+      blockers.push('Ranking has no components to combine; leave entry and exit logic at all/any.');
+    }
+    const { entry_quantile: entry, exit_quantile: exit } = draft.ranking;
+    if (!(
+      Number.isFinite(exit) &&
+      Number.isFinite(entry) &&
+      0 < exit &&
+      exit < entry &&
+      entry < 1
+    )) {
+      blockers.push('Ranking quantiles must satisfy 0 < exit quantile < entry quantile < 1.');
+    }
+    if (draft.execution.bar_frequency !== '1d') {
+      blockers.push('Ranking strategies require daily bars.');
+    }
+    if (draft.execution.allow_shorts) {
+      blockers.push('Ranking strategies are long-only — disable shorts.');
+    }
+    if ((draft.execution.min_holding_days ?? 0) > 0) {
       blockers.push(
-        `Exit threshold ${draft.exit_threshold} is above the ${available} of weight available, so signal exits can never fire.`,
+        'Ranking strategies cannot use a minimum holding period — set it to 0. An exit refused as too soon would not come again until the name re-enters.',
       );
+    }
+    if (!isAllocationSizing(draft.execution.position_sizing)) {
+      blockers.push('Ranking strategies require portfolio allocation sizing.');
+    }
+    if (draft.execution.rebalance_frequency !== 'monthly') {
+      blockers.push('Ranking strategies require monthly rebalancing.');
+    }
+  } else {
+    if (entries.length === 0) {
+      blockers.push(
+        draft.components.every((component) => component.role === 'filter')
+          ? 'Filters only gate entries — add an entry signal, or nothing will ever open a position.'
+          : 'No entry signal: add one, or nothing will ever open a position.',
+      );
+    }
+    if (draft.entry_logic === 'weighted' && entries.length > 0) {
+      const available = entries.reduce((total, component) => total + component.weight, 0);
+      if (draft.entry_threshold > available) {
+        blockers.push(
+          `Entry threshold ${draft.entry_threshold} is above the ${available} of weight available, so entries can never fire.`,
+        );
+      }
+    }
+    if (draft.exit_logic === 'weighted' && exits.length > 0) {
+      const available = exits.reduce((total, component) => total + component.weight, 0);
+      if (draft.exit_threshold > available) {
+        blockers.push(
+          `Exit threshold ${draft.exit_threshold} is above the ${available} of weight available, so signal exits can never fire.`,
+        );
+      }
     }
   }
   blockers.push(...allocationBlockers(draft.execution));
@@ -378,6 +427,7 @@ export function draftToSpec(draft: Draft, catalog: CatalogModel[]): StrategySpec
     exit_threshold: draft.exit_threshold,
     combine_window_days: draft.combine_window_days,
     execution: draft.execution,
+    ranking: draft.ranking ? { ...draft.ranking } : null,
   };
 }
 
@@ -409,15 +459,11 @@ export function specToDraft(spec: Strategy | StrategySpec, catalog: CatalogModel
     exit_threshold: spec.exit_threshold ?? 1,
     combine_window_days: spec.combine_window_days,
     execution: withExecutionDefaults(spec.execution),
+    ranking: spec.ranking ? { ...spec.ranking } : null,
   };
 }
 
 // --- The plain-English summary --------------------------------------------
-
-function percent(fraction: number): string {
-  const value = fraction * 100;
-  return `${Number.isInteger(value) ? value : Number(value.toFixed(2))}%`;
-}
 
 function joinList(parts: string[], conjunction: 'and' | 'or'): string {
   if (parts.length === 0) return '';
@@ -575,7 +621,7 @@ const REBALANCE_PHRASE: Record<RebalanceFrequency, string> = {
  * How a shared-capital mode splits the book, in English; null for the
  * independent modes, whose sizing the sentence has never described.
  */
-export function describeAllocation(execution: ExecutionConfig): string | null {
+export function describeAllocation(execution: ExecutionConfig, ranked = false): string | null {
   const mode = execution.position_sizing;
   if (!isAllocationSizing(mode)) return null;
   const settings = resolveAllocation(execution);
@@ -586,12 +632,15 @@ export function describeAllocation(execution: ExecutionConfig): string | null {
     execution.max_positions === null
       ? 'every active signal'
       : `at most ${execution.max_positions} active ${execution.max_positions === 1 ? 'signal' : 'signals'} (strongest first, ties by symbol)`;
+  const score = ranked
+    ? 'the cross-sectional percentile'
+    : 'the share of entry components that agree';
   const how =
     mode === 'equal_active'
       ? `equally across ${names}`
       : mode === 'signal_strength'
-        ? `across ${names} in proportion to signal strength (the share of entry components that agree)`
-        : `across ${names} in proportion to signal strength divided by trailing ${execution.atr_period}-bar volatility`;
+        ? `across ${names} in proportion to signal strength (${score})`
+        : `across ${names} in proportion to signal strength (${score}) divided by trailing ${execution.atr_period}-bar volatility`;
   const parts = [`Shares ${exposure} of the book ${how}`];
   if (execution.max_position_pct < 1)
     parts.push(`at most ${percent(execution.max_position_pct)} in any one name`);
@@ -621,6 +670,21 @@ export function describeAllocation(execution: ExecutionConfig): string | null {
  */
 export function describeStrategy(draft: Draft, catalog: CatalogModel[]): string {
   const sentences: string[] = [];
+  if (draft.ranking) {
+    sentences.push(
+      `Each month, enter the top ${percent(1 - draft.ranking.entry_quantile)} of the universe by ${RANKING_FEATURE_LABEL[draft.ranking.feature]}, and retain existing positions while they remain in the top ${percent(1 - draft.ranking.exit_quantile)}.`,
+    );
+    if (draft.ranking.require_uptrend) {
+      sentences.push(
+        'Names must stay above their 200-day simple moving average (SMA200) to be entered or kept; one that closes below it is sold at the next rebalance.',
+      );
+    }
+    sentences.push('Long only — bearish signals are ignored for entry.');
+    const allocation = describeAllocation(draft.execution, true);
+    if (allocation) sentences.push(allocation);
+    return sentences.join(' ');
+  }
+
   const entry = entryClause(draft, catalog);
   const hasEntry = draft.components.some((component) => component.role === 'entry');
 

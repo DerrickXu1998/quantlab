@@ -621,7 +621,7 @@ class SqliteExperimentStore(_RunOutputWrites):
             ).fetchone()
         return bool(row and row[0])
 
-    def finish_run(self, result: Any, outputs: Any = None) -> bool:
+    def finish_run(self, result: Any, outputs: Any = None, *, worker: str) -> bool:
         """Write a running run's results. False if it was cancelled meanwhile,
         in which case nothing is written. ``outputs`` (performance, replay, or
         why not) are written in the same transaction, as save_run writes them."""
@@ -634,7 +634,7 @@ class SqliteExperimentStore(_RunOutputWrites):
                 "ingest_run_ids = ?, corporate_actions = ?, strategy = ?, execution = ?, "
                 "execution_summary = ?, fact_coverage = ?, "
                 "finished_at = ?, lease_until = NULL "
-                "WHERE id = ? AND status = 'running' AND cancel_requested = 0",
+                "WHERE id = ? AND worker = ? AND status = 'running' AND cancel_requested = 0",
                 (
                     result.status,
                     result.signal_count,
@@ -655,6 +655,7 @@ class SqliteExperimentStore(_RunOutputWrites):
                     _json_or_none(_fact_coverage(result)),
                     _stamp(_now()),
                     result.id,
+                    worker,
                 ),
             ).rowcount
             if changed:
@@ -680,22 +681,22 @@ class SqliteExperimentStore(_RunOutputWrites):
             conn.commit()
         return changed > 0
 
-    def fail_run(self, run_id: str, error: str, category: str) -> None:
+    def fail_run(self, run_id: str, error: str, category: str, *, worker: str) -> None:
         with db.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE experiment_runs SET status = 'failed', error = ?, error_category = ?, "
                 "finished_at = ?, lease_until = NULL "
-                "WHERE id = ? AND status IN ('queued', 'running')",
-                (error, category, _stamp(_now()), run_id),
+                "WHERE id = ? AND worker = ? AND status = 'running'",
+                (error, category, _stamp(_now()), run_id, worker),
             )
             conn.commit()
 
-    def mark_cancelled(self, run_id: str) -> None:
+    def mark_cancelled(self, run_id: str, *, worker: str) -> None:
         with db.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE experiment_runs SET status = 'cancelled', finished_at = ?, "
-                "lease_until = NULL WHERE id = ? AND status IN ('queued', 'running')",
-                (_stamp(_now()), run_id),
+                "lease_until = NULL WHERE id = ? AND worker = ? AND status = 'running'",
+                (_stamp(_now()), run_id, worker),
             )
             conn.commit()
 
@@ -1225,7 +1226,7 @@ class PostgresExperimentStore(_RunOutputWrites):
             ).fetchone()
         return bool(row and row[0])
 
-    def finish_run(self, result: Any, outputs: Any = None) -> bool:
+    def finish_run(self, result: Any, outputs: Any = None, *, worker: str) -> bool:
         """Write a running run's results. False if it was cancelled meanwhile,
         in which case nothing is written. ``outputs`` (performance, replay, or
         why not) are written in the same transaction, as save_run writes them."""
@@ -1242,7 +1243,7 @@ class PostgresExperimentStore(_RunOutputWrites):
                 "ingest_run_ids = %s, corporate_actions = %s, strategy = %s, execution = %s, "
                 "execution_summary = %s, fact_coverage = %s, "
                 "finished_at = now(), lease_until = NULL "
-                "WHERE run_id = %s AND status = 'running' AND NOT cancel_requested",
+                "WHERE run_id = %s AND worker = %s AND status = 'running' AND NOT cancel_requested",
                 (
                     result.status,
                     result.signal_count,
@@ -1262,6 +1263,7 @@ class PostgresExperimentStore(_RunOutputWrites):
                     _pg_json(getattr(result, "execution_summary", None)),
                     _pg_json(_fact_coverage(result)),
                     result.id,
+                    worker,
                 ),
             ).rowcount
             if changed:
@@ -1288,22 +1290,22 @@ class PostgresExperimentStore(_RunOutputWrites):
             conn.commit()
         return changed > 0
 
-    def fail_run(self, run_id: str, error: str, category: str) -> None:
+    def fail_run(self, run_id: str, error: str, category: str, *, worker: str) -> None:
         with self._connect() as conn:
             conn.execute(
                 "UPDATE experiment_runs SET status = 'failed', error = %s, error_category = %s, "
                 "finished_at = now(), lease_until = NULL "
-                "WHERE run_id = %s AND status IN ('queued', 'running')",
-                (error, category, run_id),
+                "WHERE run_id = %s AND worker = %s AND status = 'running'",
+                (error, category, run_id, worker),
             )
             conn.commit()
 
-    def mark_cancelled(self, run_id: str) -> None:
+    def mark_cancelled(self, run_id: str, *, worker: str) -> None:
         with self._connect() as conn:
             conn.execute(
                 "UPDATE experiment_runs SET status = 'cancelled', finished_at = now(), "
-                "lease_until = NULL WHERE run_id = %s AND status IN ('queued', 'running')",
-                (run_id,),
+                "lease_until = NULL WHERE run_id = %s AND worker = %s AND status = 'running'",
+                (run_id, worker),
             )
             conn.commit()
 

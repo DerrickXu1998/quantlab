@@ -39,6 +39,7 @@ from quantlab.replay import engine as replay_engine
 from quantlab.replay import recording as replay_recording
 from quantlab.research import errors, performance, runner
 from quantlab.storage import db
+from quantlab.strategy import opening_rebalance
 
 logger = get_logger(__name__)
 
@@ -72,15 +73,14 @@ def queued_record(
 ) -> dict[str, Any]:
     """The row a submitted run starts as: who, what, and nothing measured yet."""
     spec = prepared.spec
-    entry = next((c for c in spec.components if c.role == "entry"), spec.components[0])
-    rule = entry.resolve(0)
+    model_name, model_version, parameters = spec.legacy_model
     return {
         "id": uuid.uuid4().hex,
         "name": name,
         # Populated for clients that predate strategies, as runner does.
-        "model_name": rule.name,
-        "model_version": rule.version,
-        "parameters": entry.effective_parameters(0),
+        "model_name": model_name,
+        "model_version": model_version,
+        "parameters": parameters,
         "symbols": list(prepared.symbols),
         "start_date": prepared.start_date,
         "end_date": prepared.end_date,
@@ -262,6 +262,7 @@ def _performance(
         execution=config,
         window_start=run["start_date"],
         window_end=run["end_date"],
+        opening_rebalance=opening_rebalance(run.get("strategy"), run["start_date"]),
         corporate_actions=actions,
         minute_source=minute_source,
     )
@@ -399,7 +400,10 @@ def _outputs(
     _, bars, config, actions, minute_source = inputs
     # One walk for both: the replay is recorded from it, and the performance
     # is reduced from the same simulator and its session curve.
-    simulator = ExecutionSimulator(list(run["symbols"]), bars, config, actions, minute_source)
+    simulator = ExecutionSimulator(
+        list(run["symbols"]), bars, config, actions, minute_source,
+        window_start=opening_rebalance(run.get("strategy"), run.get("start_date")),
+    )
     curve: list = []
     try:
         replay = _replay(
@@ -632,18 +636,18 @@ def _execute_claimed(backend, store, claimed: dict, *, worker: str, large_slot: 
             run_id=run_id,
             should_cancel=lambda: store.cancel_requested(run_id),
         )
-        if store.finish_run(result, outputs):
+        if store.finish_run(result, outputs, worker=worker):
             keep_outputs(store, run_id, outputs)
             logger.info("run_completed", extra={"run_id": run_id, "worker": worker})
         else:
-            store.mark_cancelled(run_id)
+            store.mark_cancelled(run_id, worker=worker)
             logger.info("run_cancelled", extra={"run_id": run_id, "worker": worker})
     except errors.RunCancelledError:
-        store.mark_cancelled(run_id)
+        store.mark_cancelled(run_id, worker=worker)
         logger.info("run_cancelled", extra={"run_id": run_id, "worker": worker})
     except Exception as exc:  # noqa: BLE001 -- every failure is recorded on the run
         category = categorise(exc)
-        store.fail_run(run_id, describe(exc), category)
+        store.fail_run(run_id, describe(exc), category, worker=worker)
         log = logger.info if category != "worker" else logger.exception
         log("run_failed", extra={"run_id": run_id, "worker": worker, "category": category})
 

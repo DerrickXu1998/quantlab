@@ -1,7 +1,7 @@
 import { ChevronRight, FlaskConical, ServerCrash, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Instrument } from '../api/client';
-import type { CatalogModel, CombineLogic, RunV2, StrategyRole } from '../api/types';
+import type { CatalogModel, CombineLogic, RankingSpec, RunV2, StrategyRole } from '../api/types';
 import type { RunClone } from '../runs/RunsView';
 import { COMBINE_LOGICS, ROLE_EXPLAINERS, ROLE_LABELS } from '../api/types';
 import { Button } from '../components/ui/button';
@@ -130,6 +130,7 @@ export function StrategyBuilder({
   const [notice, setNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [serverWarnings, setServerWarnings] = useState<string[]>([]);
+  const [serverWarningSpec, setServerWarningSpec] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [queued, setQueued] = useState<RunV2 | null>(null);
   /** The start as submitted, to tell when the server moved it (fundamentals). */
@@ -151,38 +152,47 @@ export function StrategyBuilder({
   const fundamentals = useFundamentalsCoverage(catalogHasFundamentals);
 
   const sentence = useMemo(() => describeStrategy(draft, catalog), [draft, catalog]);
+  const specKey = useMemo(() => JSON.stringify(draftToSpec(draft, catalog)), [draft, catalog]);
+  const currentServerWarnings = serverWarningSpec === specKey ? serverWarnings : [];
   const warnings = useMemo(
-    () => [...new Set([...draftWarnings(draft), ...serverWarnings])],
-    [draft, serverWarnings],
+    () => [...new Set([...draftWarnings(draft), ...currentServerWarnings])],
+    [draft, currentServerWarnings],
   );
   const hasErrors = useMemo(() => draftHasErrors(draft, catalog), [draft, catalog]);
   const blockers = useMemo(() => draftBlockers(draft), [draft]);
   const frequency: BarFrequency = draft.execution.bar_frequency ?? '1d';
+  const hasStrategy = draft.components.length > 0 || draft.ranking !== null;
+  const computationCount = draft.ranking ? 1 : draft.components.length;
   // The backend's own size check, run here first so an oversized run is
   // refused on screen rather than after a round trip.
   const size = useMemo(
-    () => runSize(symbols.length, startDate, endDate, frequency, draft.components.length),
-    [symbols.length, startDate, endDate, frequency, draft.components.length],
+    () => runSize(symbols.length, startDate, endDate, frequency, computationCount),
+    [symbols.length, startDate, endDate, frequency, computationCount],
   );
   const summary = useMemo(() => executionSummary(draft.execution), [draft.execution]);
   const changedCount = summary.filter((item) => item.changed).length;
 
   // Unsaved changes: the spec as it would be sent, against the one last
   // loaded or saved. A brand-new draft counts as clean until it has content.
-  const specKey = useMemo(() => JSON.stringify(draftToSpec(draft, catalog)), [draft, catalog]);
   const [baseline, setBaseline] = useState<string | null>(null);
-  const dirty = baseline === null ? draft.components.length > 0 : specKey !== baseline;
+  const dirty = baseline === null ? hasStrategy : specKey !== baseline;
   const markClean = useCallback(
     (next: Draft) => setBaseline(JSON.stringify(draftToSpec(next, catalog))),
     [catalog],
   );
 
+  const draftGeneration = useRef(0);
+
   /** Replacing the draft asks first when it holds unsaved work. */
   const replaceDraft = (label: string, apply: () => void) => {
-    if (dirty) {
-      setPendingReplace({ label, apply });
-    } else {
+    const replace = () => {
+      draftGeneration.current += 1;
       apply();
+    };
+    if (dirty) {
+      setPendingReplace({ label, apply: replace });
+    } else {
+      replace();
     }
   };
 
@@ -248,13 +258,14 @@ export function StrategyBuilder({
       return;
     }
     openedLatest.current = true;
-    if (seed || clone || draft.components.length > 0) return;
+    if (seed || clone || draft.components.length > 0 || draft.ranking) return;
     const latest = [...library.items].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
     if (latest) {
       const loaded = specToDraft(latest, catalog);
       setDraft(loaded);
       markClean(loaded);
       setServerWarnings(latest.warnings ?? []);
+      setServerWarningSpec(JSON.stringify(draftToSpec(loaded, catalog)));
       return;
     }
     const template = templates.items[0];
@@ -262,6 +273,7 @@ export function StrategyBuilder({
       const { draft: loaded } = templateToDraft(template, catalog);
       setDraft(loaded);
       markClean(loaded);
+      setServerWarningSpec(null);
     }
     // Once, when the library and registry have both arrived.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -284,6 +296,7 @@ export function StrategyBuilder({
       setStartDate(run.start_date);
       setEndDate(run.end_date);
       setServerWarnings([]);
+      setServerWarningSpec(null);
       setQueued(null);
       setNotice(
         `Loaded the configuration of "${strategy.name}" from a run of ${run.start_date} → ${run.end_date}. Change what you like and submit; save it to keep it.`,
@@ -309,6 +322,7 @@ export function StrategyBuilder({
       markClean(loaded);
       setSaveError(null);
       setServerWarnings([]);
+      setServerWarningSpec(null);
       setNotice(
         missing.length === 0
           ? `Loaded "${template.name}". Change anything you like — nothing is saved until you press Save.`
@@ -325,6 +339,7 @@ export function StrategyBuilder({
       setDraft(loaded);
       markClean(loaded);
       setServerWarnings(strategy.warnings ?? []);
+      setServerWarningSpec(JSON.stringify(draftToSpec(loaded, catalog)));
       setNotice(`Loaded "${strategy.name}".`);
     });
 
@@ -333,20 +348,31 @@ export function StrategyBuilder({
       setDraft(emptyDraft());
       setBaseline(null);
       setServerWarnings([]);
+      setServerWarningSpec(null);
       setNotice('Started an empty strategy.');
     });
 
   const save = async (asNew: boolean) => {
     setSaving(true);
     setSaveError(null);
+    const submittedSpec = draftToSpec(draft, catalog);
+    const submittedKey = JSON.stringify(submittedSpec);
+    const sourceId = draft.id;
+    const submittedId = asNew ? null : sourceId;
+    const submittedGeneration = draftGeneration.current;
+    const previousBaseline = baseline;
     try {
-      const saved = await library.save(draftToSpec(draft, catalog), asNew ? null : draft.id);
-      const next = { ...draft, id: saved.id, name: saved.name };
-      setDraft(next);
-      markClean(next);
+      const saved = await library.save(submittedSpec, submittedId);
+      setDraft((current) =>
+        current.id === sourceId && draftGeneration.current === submittedGeneration
+          ? { ...current, id: saved.id }
+          : current,
+      );
+      setBaseline((current) => (current === previousBaseline ? submittedKey : current));
       // The server reads the saved spec too, and its notes are the
       // authoritative ones -- surfaced verbatim rather than summarised away.
       setServerWarnings(saved.warnings ?? []);
+      setServerWarningSpec(submittedKey);
       setNotice(`Saved as "${saved.name}".`);
     } catch (caught: unknown) {
       setSaveError(caught instanceof Error ? caught.message : 'the strategy could not be saved');
@@ -385,6 +411,10 @@ export function StrategyBuilder({
 
   const byRole = (role: StrategyRole) =>
     draft.components.filter((component) => component.role === role);
+  const updateRanking = (patch: Partial<RankingSpec>) =>
+    setDraft((current) =>
+      current.ranking ? { ...current, ranking: { ...current.ranking, ...patch } } : current,
+    );
 
   const entryWeighted = draft.entry_logic === 'weighted';
   const exitWeighted = draft.exit_logic === 'weighted';
@@ -478,7 +508,7 @@ export function StrategyBuilder({
                 {/* The single most important element on the screen: the assembled
                   strategy in a sentence, regenerated on every edit. It is how a
                   non-expert checks they built what they meant. */}
-                {draft.components.length > 0 ? (
+                {hasStrategy ? (
                   <p
                     data-testid="strategy-summary"
                     aria-live="polite"
@@ -507,7 +537,7 @@ export function StrategyBuilder({
                   }
                 />
 
-                {warnings.length > 0 && draft.components.length > 0 ? (
+                {warnings.length > 0 && hasStrategy ? (
                   <ul data-testid="strategy-warnings" className="space-y-1">
                     {warnings.map((warning) => (
                       <li
@@ -542,7 +572,92 @@ export function StrategyBuilder({
                   </p>
                 ) : null}
 
-                {draft.components.length === 0 ? (
+                {draft.ranking ? (
+                  <section
+                    aria-label="Cross-sectional ranking"
+                    className="space-y-3 border border-border p-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className={MICRO}>Cross-sectional ranking</h3>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Rank the universe monthly. Quantiles are fractions: 0.9 enters the top
+                          10%, and 0.8 retains positions in the top 20%.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDraft((current) => ({ ...current, ranking: null }))}
+                      >
+                        Remove ranking
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1 sm:col-span-2">
+                        <label className={MICRO} htmlFor="ranking-feature">
+                          Ranking feature
+                        </label>
+                        <Select
+                          id="ranking-feature"
+                          value={draft.ranking.feature}
+                          onChange={(event) =>
+                            updateRanking({ feature: event.target.value as RankingSpec['feature'] })
+                          }
+                        >
+                          <option value="momentum_12_1">12–1 month momentum</option>
+                          <option value="high_52_week">52-week high</option>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className={MICRO} htmlFor="ranking-entry-quantile">
+                          Entry quantile
+                        </label>
+                        <Input
+                          id="ranking-entry-quantile"
+                          type="number"
+                          min={0}
+                          max={1}
+                          step="0.01"
+                          value={String(draft.ranking.entry_quantile)}
+                          onChange={(event) =>
+                            updateRanking({ entry_quantile: Number(event.target.value) })
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className={MICRO} htmlFor="ranking-exit-quantile">
+                          Exit quantile
+                        </label>
+                        <Input
+                          id="ranking-exit-quantile"
+                          type="number"
+                          min={0}
+                          max={1}
+                          step="0.01"
+                          value={String(draft.ranking.exit_quantile)}
+                          onChange={(event) =>
+                            updateRanking({ exit_quantile: Number(event.target.value) })
+                          }
+                        />
+                      </div>
+                      <label className="flex h-9 items-center gap-2 text-xs sm:col-span-2">
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          checked={draft.ranking.require_uptrend}
+                          onChange={(event) =>
+                            updateRanking({ require_uptrend: event.target.checked })
+                          }
+                        />
+                        Require SMA200 uptrend
+                      </label>
+                    </div>
+                  </section>
+                ) : null}
+
+                {!hasStrategy ? (
                   <EmptyState
                     testId="builder-no-components"
                     icon={FlaskConical}
@@ -597,129 +712,131 @@ export function StrategyBuilder({
               </Panel>
             </div>
 
-            <div id={SECTION_IDS.combine} className="scroll-mt-4">
-              <Panel title="2 · Combine" bodyClassName="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label className={MICRO} htmlFor="entry-logic">
-                    <Term id="entry_logic">Entry logic</Term>
-                  </label>
-                  <Select
-                    id="entry-logic"
-                    value={draft.entry_logic}
-                    title={LOGIC_EXPLAINERS[draft.entry_logic]}
-                    onChange={(event) =>
-                      setDraft((current) => ({
-                        ...current,
-                        entry_logic: event.target.value as CombineLogic,
-                      }))
-                    }
-                  >
-                    {COMBINE_LOGICS.map((logic) => (
-                      <option key={logic} value={logic}>
-                        {LOGIC_LABELS[logic]}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className={MICRO} htmlFor="exit-logic">
-                    <Term id="exit_logic">Exit logic</Term>
-                  </label>
-                  <Select
-                    id="exit-logic"
-                    value={draft.exit_logic}
-                    title={LOGIC_EXPLAINERS[draft.exit_logic]}
-                    onChange={(event) =>
-                      setDraft((current) => ({
-                        ...current,
-                        exit_logic: event.target.value as CombineLogic,
-                      }))
-                    }
-                  >
-                    {COMBINE_LOGICS.map((logic) => (
-                      <option key={logic} value={logic}>
-                        {LOGIC_LABELS[logic]}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-
-                {/* Thresholds only mean something to weighted logic. */}
-                {entryWeighted ? (
+            {!draft.ranking ? (
+              <div id={SECTION_IDS.combine} className="scroll-mt-4">
+                <Panel title="2 · Combine" bodyClassName="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <label className={MICRO} htmlFor="entry-threshold">
-                      <Term id="weighted_threshold">Entry threshold</Term>
+                    <label className={MICRO} htmlFor="entry-logic">
+                      <Term id="entry_logic">Entry logic</Term>
                     </label>
-                    <Input
-                      id="entry-threshold"
-                      type="number"
-                      step="any"
-                      min={0}
-                      value={String(draft.entry_threshold)}
+                    <Select
+                      id="entry-logic"
+                      value={draft.entry_logic}
+                      title={LOGIC_EXPLAINERS[draft.entry_logic]}
                       onChange={(event) =>
                         setDraft((current) => ({
                           ...current,
-                          entry_threshold: Number(event.target.value),
+                          entry_logic: event.target.value as CombineLogic,
+                        }))
+                      }
+                    >
+                      {COMBINE_LOGICS.map((logic) => (
+                        <option key={logic} value={logic}>
+                          {LOGIC_LABELS[logic]}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className={MICRO} htmlFor="exit-logic">
+                      <Term id="exit_logic">Exit logic</Term>
+                    </label>
+                    <Select
+                      id="exit-logic"
+                      value={draft.exit_logic}
+                      title={LOGIC_EXPLAINERS[draft.exit_logic]}
+                      onChange={(event) =>
+                        setDraft((current) => ({
+                          ...current,
+                          exit_logic: event.target.value as CombineLogic,
+                        }))
+                      }
+                    >
+                      {COMBINE_LOGICS.map((logic) => (
+                        <option key={logic} value={logic}>
+                          {LOGIC_LABELS[logic]}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  {/* Thresholds only mean something to weighted logic. */}
+                  {entryWeighted ? (
+                    <div className="space-y-1">
+                      <label className={MICRO} htmlFor="entry-threshold">
+                        <Term id="weighted_threshold">Entry threshold</Term>
+                      </label>
+                      <Input
+                        id="entry-threshold"
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={String(draft.entry_threshold)}
+                        onChange={(event) =>
+                          setDraft((current) => ({
+                            ...current,
+                            entry_threshold: Number(event.target.value),
+                          }))
+                        }
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Net weight the firing entry components must reach before a position opens.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {exitWeighted ? (
+                    <div className="space-y-1">
+                      <label className={MICRO} htmlFor="exit-threshold">
+                        <Term id="weighted_threshold">Exit threshold</Term>
+                      </label>
+                      <Input
+                        id="exit-threshold"
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={String(draft.exit_threshold)}
+                        onChange={(event) =>
+                          setDraft((current) => ({
+                            ...current,
+                            exit_threshold: Number(event.target.value),
+                          }))
+                        }
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Net weight the firing exit components must reach before the position closes.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1">
+                    <label className={MICRO} htmlFor="combine-window">
+                      <Term id="agreement_window" example={draft.combine_window_days}>
+                        Agreement window
+                      </Term>
+                    </label>
+                    <Input
+                      id="combine-window"
+                      type="number"
+                      min={1}
+                      step="1"
+                      value={String(draft.combine_window_days)}
+                      onChange={(event) =>
+                        setDraft((current) => ({
+                          ...current,
+                          combine_window_days: Number(event.target.value),
                         }))
                       }
                     />
                     <p className="text-xs text-muted-foreground">
-                      Net weight the firing entry components must reach before a position opens.
+                      Components may agree within this many bars rather than only on the same bar. 1
+                      means "fired on this bar".
                     </p>
                   </div>
-                ) : null}
-
-                {exitWeighted ? (
-                  <div className="space-y-1">
-                    <label className={MICRO} htmlFor="exit-threshold">
-                      <Term id="weighted_threshold">Exit threshold</Term>
-                    </label>
-                    <Input
-                      id="exit-threshold"
-                      type="number"
-                      step="any"
-                      min={0}
-                      value={String(draft.exit_threshold)}
-                      onChange={(event) =>
-                        setDraft((current) => ({
-                          ...current,
-                          exit_threshold: Number(event.target.value),
-                        }))
-                      }
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Net weight the firing exit components must reach before the position closes.
-                    </p>
-                  </div>
-                ) : null}
-
-                <div className="space-y-1">
-                  <label className={MICRO} htmlFor="combine-window">
-                    <Term id="agreement_window" example={draft.combine_window_days}>
-                      Agreement window
-                    </Term>
-                  </label>
-                  <Input
-                    id="combine-window"
-                    type="number"
-                    min={1}
-                    step="1"
-                    value={String(draft.combine_window_days)}
-                    onChange={(event) =>
-                      setDraft((current) => ({
-                        ...current,
-                        combine_window_days: Number(event.target.value),
-                      }))
-                    }
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Components may agree within this many bars rather than only on the same bar. 1
-                    means "fired on this bar".
-                  </p>
-                </div>
-              </Panel>
-            </div>
+                </Panel>
+              </div>
+            ) : null}
 
             <div id={SECTION_IDS.universe} className="scroll-mt-4">
               <Panel
@@ -840,6 +957,7 @@ export function StrategyBuilder({
                   <div className="mt-3">
                     <ExecutionForm
                       value={draft.execution}
+                      ranked={Boolean(draft.ranking)}
                       onChange={(execution) => setDraft((current) => ({ ...current, execution }))}
                     />
                   </div>
@@ -859,11 +977,11 @@ export function StrategyBuilder({
           onSave={() => void save(false)}
           onSaveAsCopy={() => void save(true)}
           size={size}
-          components={draft.components.length}
+          components={computationCount}
           symbolsCount={symbols.length}
           blockers={blockers}
           hasErrors={hasErrors}
-          warningCount={draft.components.length > 0 ? warnings.length : 0}
+          warningCount={hasStrategy ? warnings.length : 0}
           runError={runError}
           submitting={submitting}
           canSubmit={canSubmit}

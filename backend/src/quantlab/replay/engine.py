@@ -29,6 +29,7 @@ from quantlab.execution import ExecutionConfig, ExecutionSimulator
 from quantlab.execution.engine import DayState, mark_session
 from quantlab.research import performance
 from quantlab.research.runner import execution_config_for
+from quantlab.strategy import opening_rebalance
 
 
 @dataclass(frozen=True)
@@ -250,7 +251,8 @@ def replay_events(
 
     if simulator is None:
         simulator = ExecutionSimulator(
-            symbols, bars_by_symbol, config, corporate_actions, minute_source
+            symbols, bars_by_symbol, config, corporate_actions, minute_source,
+            window_start=opening_rebalance(run.get("strategy"), run.get("start_date")),
         )
     # Absent when a caller hands over only the window's bars and has no warm-up
     # to skip -- in which case every date supplied is part of the replay.

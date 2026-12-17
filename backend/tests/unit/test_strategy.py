@@ -439,6 +439,8 @@ def _inputs_for(template_id, series):
     """Each template on the data it declares it needs -- nothing more."""
     if template_id == "regime-reversion":
         return {s: _ranging_path(i + 5) for i, s in enumerate(series)}, {}, None
+    if template_id == "cross-sectional-momentum":
+        return {s: _dated(bars) for s, bars in series.items()}, {}, None
     if template_id == "macro-gated-trend":
         dated = {s: _dated(bars) for s, bars in series.items()}
         any_bars = next(iter(dated.values()))
@@ -552,7 +554,7 @@ def test_every_template_charges_realistic_costs():
 def test_the_catalogue_serialises_every_template():
     served = catalogue()
     assert {item["id"] for item in served} == set(TEMPLATE_IDS)
-    assert all(item["components"] for item in served)
+    assert all(item["components"] or item["ranking"] for item in served)
 
 
 def test_a_template_is_built_fresh_so_callers_cannot_mutate_the_catalogue():
@@ -856,3 +858,289 @@ def test_a_pinned_and_an_unpinned_rule_at_the_same_version_share_one_key():
     pinned = StrategyComponent(rule_name="sma-crossover", role="exit", rule_version=current)
     names = _namespaces(spec(component("sma-crossover", "entry"), pinned))
     assert set(names.values()) == {"sma-crossover"}
+
+
+# --- cross-sectional ranking -------------------------------------------------
+
+
+def _ranking_spec(**kwargs):
+    from quantlab.strategy import RankingSpec
+
+    return StrategySpec(
+        name="ranked",
+        components=(),
+        ranking=RankingSpec(**kwargs),
+        execution=ExecutionConfig(
+            position_sizing="equal_active",
+            rebalance_frequency="monthly",
+            commission_bps=0.0,
+            slippage_bps=0.0,
+            max_volume_participation=None,
+        ),
+    )
+
+
+def _ranking_paths(count=10, length=340):
+    from datetime import date, timedelta
+
+    dates = []
+    day = date(2020, 1, 1)
+    while len(dates) < length:
+        if day.weekday() < 5:
+            dates.append(day.isoformat())
+        day += timedelta(days=1)
+    return {
+        f"{chr(65 + i)}AA": [
+            Bar(date, 100.0, 100.0, 100.0, 100.0, 1_000_000) for date in dates
+        ]
+        for i in range(count)
+    }, dates
+
+
+def _set_close(paths, symbol, price_at):
+    """Give ``symbol`` the close ``price_at(j)`` on its j-th bar."""
+    for j, bar in enumerate(paths[symbol]):
+        price = price_at(j)
+        paths[symbol][j] = Bar(bar.date, price, price, price, price, bar.volume)
+
+
+def _leader_paths(**kwargs):
+    """Flat paths with AAA rising a point a day: the clear leader."""
+    paths, dates = _ranking_paths(**kwargs)
+    _set_close(paths, "AAA", lambda j: 100.0 + j)
+    return paths, dates
+
+
+def _without(paths, symbol, *dates):
+    return {**paths, symbol: [bar for bar in paths[symbol] if bar.date not in dates]}
+
+
+def _on(decisions, date):
+    return {(d.symbol, d.kind) for d in decisions if d.date == date}
+
+
+def test_ranking_spec_round_trips_and_supplies_its_own_warmup():
+    strategy = _ranking_spec()
+    assert StrategySpec.from_dict(strategy.to_dict()).to_dict() == strategy.to_dict()
+    assert strategy.lookback_days == 253
+    assert strategy.warnings == []
+    with pytest.raises(StrategyValidationError, match="exit_quantile"):
+        _ranking_spec(entry_quantile=0.8, exit_quantile=0.9)
+    with pytest.raises(StrategyValidationError, match="monthly"):
+        StrategySpec(
+            name="bad",
+            components=(),
+            ranking=_ranking_spec().ranking,
+            execution=ExecutionConfig(position_sizing="equal_active"),
+        )
+
+
+def test_ranking_computes_hand_calculated_12_1_momentum():
+    paths, dates = _ranking_paths(count=3)
+    for i, symbol in enumerate(sorted(paths)):
+        for j, bar in enumerate(paths[symbol]):
+            price = 100.0 + (i + 1) * j
+            paths[symbol][j] = Bar(bar.date, price, price, price, price, bar.volume)
+    decisions, _ = compose(_ranking_spec(), paths)
+    first = next(decision for decision in decisions if decision.symbol == "CAA")
+    index = dates.index(first.date)
+    expected = (100 + 3 * (index - 21)) / (100 + 3 * (index - 252)) - 1
+    assert first.trigger_values["ranking.value"] == pytest.approx(expected)
+    assert first.trigger_values["ranking.rank"] == 1
+    assert first.trigger_values["_score"] == 1.0
+    assert first.data_window_end == first.date
+
+
+def test_rank_buffer_retains_second_and_exits_outside_the_top_two():
+    paths, dates = _ranking_paths()
+    rebalance = ["2021-01-01", "2021-02-01", "2021-03-01"]
+    changes = {
+        "AAA": dict(zip(rebalance, [110.0, 118.0, 100.0], strict=True)),
+        "BAA": dict(zip(rebalance, [100.0, 119.0, 110.0], strict=True)),
+        "CAA": dict(zip(rebalance, [100.0, 100.0, 400.0], strict=True)),
+    }
+    for symbol, by_date in changes.items():
+        for date, price in by_date.items():
+            index = dates.index(date)
+            old = paths[symbol][index]
+            paths[symbol][index] = Bar(date, price, price, price, price, old.volume)
+    prior = dates.index(rebalance[1]) - 1
+    for symbol in paths:
+        paths[symbol][prior] = Bar(dates[prior], 200.0, 200.0, 200.0, 200.0, 1_000_000)
+    for symbol, price in (("AAA", 119.0), ("BAA", 120.0)):
+        paths[symbol][prior] = Bar(dates[prior], price, price, price, price, 1_000_000)
+
+    decisions, _ = compose(_ranking_spec(feature="high_52_week"), paths)
+    by_date = {
+        date: {
+            (decision.symbol, decision.kind)
+            for decision in decisions
+            if decision.date == date
+        }
+        for date in rebalance
+    }
+    assert by_date[rebalance[0]] == {("AAA", "entry")}
+    assert by_date[rebalance[1]] == {("AAA", "entry"), ("BAA", "entry")}
+    assert by_date[rebalance[2]] == {
+        ("AAA", "exit"),
+        ("BAA", "entry"),
+        ("CAA", "entry"),
+    }
+
+    cut = dates.index(rebalance[1]) + 1
+    truncated, _ = compose(
+        _ranking_spec(feature="high_52_week"),
+        {symbol: bars[:cut] for symbol, bars in paths.items()},
+    )
+    assert truncated == [decision for decision in decisions if decision.date <= rebalance[1]]
+
+
+def test_ranking_decisions_execute_through_the_existing_allocator():
+    paths, _ = _ranking_paths(count=3)
+    strategy = _ranking_spec()
+    decisions, _ = compose(strategy, paths)
+    result = simulate(sorted(paths), paths, decisions, strategy.execution)
+    assert result.summary.fills > 0
+    assert result.equity
+
+
+def test_quantile_counts_round_before_the_ceiling():
+    from quantlab.strategy.ranking import _top
+
+    # 10 * (1 - 0.7) is 3.0000000000000004 in floating point.
+    assert _top(10, 0.7) == 3
+    assert _top(20, 0.95) == 1
+    assert _top(100, 0.85) == 15
+    assert _top(10, 0.75) == 3  # a real fraction still rounds up
+
+
+def test_a_name_missing_its_rebalance_bar_is_ranked_on_its_last_one():
+    """A one-day gap must not read as the name leaving the ranking (and a
+    held name being sold); a long silence does."""
+    from quantlab.strategy.ranking import MAX_STALE_SESSIONS
+
+    paths, dates = _leader_paths(count=3, length=400)
+    gap = "2021-02-01"
+    gapped = _without(paths, "AAA", gap)
+    decisions, _ = compose(_ranking_spec(), gapped)
+    on_gap = _on(decisions, gap)
+    assert ("AAA", "entry") in on_gap and ("AAA", "exit") not in on_gap
+
+    cut = dates.index(gap)
+    silent = {
+        **paths,
+        "AAA": [
+            bar for i, bar in enumerate(paths["AAA"])
+            if not cut - MAX_STALE_SESSIONS - 1 <= i <= cut
+        ],
+    }
+    decisions, _ = compose(_ranking_spec(), silent)
+    assert ("AAA", "exit") in _on(decisions, gap)
+
+
+def test_a_window_opening_mid_month_is_ranked_on_its_first_session():
+    paths, dates = _ranking_paths(count=3, length=400)
+    start = "2021-01-15"
+    first = next(date for date in dates if date >= start)
+    plain, _ = compose(_ranking_spec(), paths)
+    assert first not in {d.date for d in plain}
+    opened, _ = compose(_ranking_spec(), paths, start_date=start)
+    assert first in {d.date for d in opened if d.kind == "entry"}
+
+
+def test_ranking_refuses_a_minimum_holding_period():
+    from dataclasses import replace
+
+    strategy = _ranking_spec()
+    with pytest.raises(StrategyValidationError, match="minimum holding"):
+        replace(strategy, execution=replace(strategy.execution, min_holding_days=30))
+
+
+def test_a_name_not_yet_held_needs_a_bar_on_the_rebalance_date_to_enter():
+    paths, _ = _leader_paths(count=3, length=400)
+    first = "2021-01-01"  # AAA's first rebalance with a full warm-up
+    gapped = _without(paths, "AAA", first)
+    decisions, _ = compose(_ranking_spec(), gapped)
+    assert ("AAA", "entry") not in _on(decisions, first)
+
+
+def test_a_held_name_ranked_on_an_older_bar_says_which_bar():
+    paths, dates = _leader_paths(count=3, length=400)
+    gap = "2021-02-01"
+    gapped = _without(paths, "AAA", gap)
+    decisions, _ = compose(_ranking_spec(), gapped)
+    held = next(d for d in decisions if d.date == gap and d.symbol == "AAA")
+    assert held.data_window_end == dates[dates.index(gap) - 1]
+
+
+def test_ranking_warns_that_a_stopped_name_can_be_bought_back():
+    from dataclasses import replace
+
+    strategy = _ranking_spec()
+    assert strategy.warnings == []
+    stopped = replace(strategy, execution=replace(strategy.execution, stop_loss_pct=0.1))
+    assert any("bought back" in warning for warning in stopped.warnings)
+
+
+def test_require_uptrend_must_be_a_real_boolean():
+    from quantlab.strategy import RankingSpec
+
+    with pytest.raises(StrategyValidationError, match="require_uptrend"):
+        RankingSpec.from_dict({"require_uptrend": "false"})
+    assert RankingSpec.from_dict({"require_uptrend": True}).require_uptrend is True
+
+
+def test_a_ranked_window_opening_mid_month_is_invested_on_its_first_session():
+    """The engine walks the warm-up too; the window's first session must
+    still rebalance, or the ranking emitted there sits unused all month."""
+    from quantlab.execution.engine import simulate as run_engine
+
+    paths, dates = _ranking_paths(count=3, length=400)
+    start = "2021-01-15"
+    first = next(date for date in dates if date >= start)
+    strategy = _ranking_spec()
+    decisions, _ = compose(strategy, paths, start_date=start)
+    in_window = [d for d in decisions if d.date >= start]
+    result = run_engine(sorted(paths), paths, in_window, strategy.execution, window_start=start)
+    fills = sorted(fill.date for fill in result.fills)
+    assert fills and fills[0] <= dates[dates.index(first) + 1]
+    # Without the window start the engine takes January as already rebalanced.
+    late = run_engine(sorted(paths), paths, in_window, strategy.execution)
+    assert sorted(fill.date for fill in late.fills)[0] > dates[dates.index(first) + 1]
+
+
+def test_the_window_opens_from_an_empty_book():
+    """Warm-up decisions are never executed, so a name the ranking 'held'
+    through the warm-up must re-qualify on the entry band, not the hold band."""
+    paths, dates = _ranking_paths(count=10, length=420)
+    # AAA leads through 2021-01, then on 2021-02-01 ranks 2nd of 10: inside the
+    # top-20% hold band, outside the top-10% entry band.
+    _set_close(paths, "AAA", lambda j: 100.0 + j)
+    # BAA is flat, then climbs from 60 sessions before February: its 12-1
+    # momentum trails AAA's in January and leads it in February.
+    feb = dates.index("2021-02-01")
+    _set_close(paths, "BAA", lambda j: 100.0 + 10.0 * max(0, j - (feb - 60)))
+    spec = _ranking_spec()
+
+    carried, _ = compose(spec, paths)  # no window: AAA kept on the hold band
+    on_feb = _on(carried, "2021-02-01")
+    assert ("AAA", "entry") in on_feb and ("BAA", "entry") in on_feb
+
+    opened, _ = compose(spec, paths, start_date="2021-02-01")
+    on_feb = _on(opened, "2021-02-01")
+    assert ("BAA", "entry") in on_feb
+    assert ("AAA", "entry") not in on_feb and ("AAA", "exit") not in on_feb
+
+
+def test_only_a_ranked_strategy_rebalances_as_its_window_opens():
+    """A component strategy keeps waiting for the next period, as runs
+    recorded before ranking did, so re-simulating one still reproduces it."""
+    from quantlab.strategy import opening_rebalance
+
+    ranked = _ranking_spec()
+    assert opening_rebalance(ranked, "2021-01-15") == "2021-01-15"
+    assert opening_rebalance(ranked.to_dict(), "2021-01-15") == "2021-01-15"
+    plain = spec(component("rsi-threshold", "entry"))
+    assert opening_rebalance(plain, "2021-01-15") is None
+    assert opening_rebalance(plain.to_dict(), "2021-01-15") is None
+    assert opening_rebalance(None, "2021-01-15") is None

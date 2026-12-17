@@ -823,7 +823,7 @@ def test_allocation_assumptions_state_normalisation_and_shared_capital():
 def test_signal_strength_assumptions_define_the_score():
     text = _text(idealized_config(position_sizing="signal_strength", target_exposure=0.6))
     assert "in proportion to that signal's score" in text
-    assert "weight of the entry components that fired divided by" in text
+    assert "weight of entry components that fired divided by" in text
     assert "targets 60.0% of equity; the rest stays in cash." in text
 
 
@@ -846,7 +846,9 @@ def test_allocation_assumptions_describe_every_setting_that_ran():
             max_position_pct=0.4,
         )
     )
-    assert "score below 0.50 (under 50.0% of the entry-component weight" in text
+    assert "score below 0.50 get no allocation" in text
+    assert "under 50.0% of the entry-component weight" in text
+    assert "below that cross-sectional percentile" in text
     assert "first session of each ISO week" in text
     assert "wait for the next one" in text
     assert "smaller than 2.0% of equity" in text
@@ -861,7 +863,7 @@ def test_allocation_assumptions_describe_every_setting_that_ran():
     assert "first session of each calendar month" in monthly
     assert "A signal's score is" not in monthly
     ranked = _text(idealized_config(position_sizing="equal_active", max_positions=2))
-    assert "weight of the entry components that fired divided by" in ranked
+    assert "weight of entry components that fired divided by" in ranked
     assert "only which signals are allocated" in ranked
     daily = _text(idealized_config(position_sizing="equal_active", rebalance_frequency="daily"))
     assert "recomputed every session" in daily

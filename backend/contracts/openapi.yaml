@@ -2928,6 +2928,27 @@ components:
             Swap this component's two directions. How a long-biased filter
             becomes a short-biased one without needing a second rule.
 
+    RankingSpec:
+      type: object
+      additionalProperties: false
+      properties:
+        feature:
+          type: string
+          enum: [momentum_12_1, high_52_week]
+          default: momentum_12_1
+        entry_quantile:
+          type: number
+          default: 0.9
+          description: Enter the ranks above this cross-sectional quantile.
+        exit_quantile:
+          type: number
+          default: 0.8
+          description: Retain an existing holding above this lower rank quantile.
+        require_uptrend:
+          type: boolean
+          default: false
+          description: Require the current close to be above its 200-session SMA.
+
     StrategyRequest:
       type: object
       additionalProperties: false
@@ -2940,7 +2961,6 @@ components:
           default: ""
         components:
           type: array
-          minItems: 1
           items:
             $ref: "#/components/schemas/StrategyComponent"
         entry_logic:
@@ -2970,6 +2990,13 @@ components:
             coincide; a window of 3 lets a confirmation arrive a little late.
         execution:
           $ref: "#/components/schemas/ExecutionConfig"
+        ranking:
+          description: >
+            Set for a ranked strategy (no components); null for a component
+            strategy.
+          oneOf:
+            - $ref: "#/components/schemas/RankingSpec"
+            - type: "null"
 
     Strategy:
       allOf:
@@ -3029,6 +3056,7 @@ components:
                 - test-candidate-systematic-2
                 - test-candidate-systematic-3
                 - test-candidate-systematic-4
+                - cross-sectional-momentum
             collection:
               type: string
               enum: [starter, ai-quant-book, systematic-trading]
@@ -3036,8 +3064,8 @@ components:
               description: >
                 Which shelf the template belongs on: the generic starters, the
                 presets replicating docs/AI_QUANT_BOOK_STRATEGY_PLAN.md, or the
-                Robert Carver Systematic Trading research candidates.
-                Presentation only; not part of the spec.
+                systematic research candidates. Presentation only; not part of
+                the spec.
 
     StrategyTemplateList:
       type: object

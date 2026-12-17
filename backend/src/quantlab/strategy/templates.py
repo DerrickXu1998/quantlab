@@ -20,7 +20,7 @@ expensive lesson to unlearn.
 from __future__ import annotations
 
 from quantlab.execution.config import ExecutionConfig
-from quantlab.strategy.spec import StrategyComponent, StrategySpec
+from quantlab.strategy.spec import RankingSpec, StrategyComponent, StrategySpec
 
 #: 5 bps commission and 2 bps slippage: a plausible retail-to-institutional
 #: round trip on a liquid name. Cheap, but not free.
@@ -453,6 +453,29 @@ def _systematic_cash_backed_growth() -> StrategySpec:
     )
 
 
+def _cross_sectional_momentum() -> StrategySpec:
+    return StrategySpec(
+        name="Cross-sectional 12–1 momentum",
+        description=(
+            "Each month, rank the selected universe by return from 12 months ago to "
+            "one month ago, skipping the latest month. Enter the top decile and retain "
+            "existing holdings until they leave the top quintile. Twenty equal-weight "
+            "positions share the book; next-open fills include costs and volume limits. "
+            "Research candidate, not an out-of-sample-validated recommendation."
+        ),
+        components=(),
+        ranking=RankingSpec(),
+        execution=ExecutionConfig(
+            position_sizing="equal_active",
+            rebalance_frequency="monthly",
+            max_positions=20,
+            max_position_pct=0.10,
+            fill_timing="next_open",
+            **_COSTS,
+        ),
+    )
+
+
 _BUILDERS = {
     "rsi-mean-reversion": _rsi_mean_reversion,
     "macd-trend-following": _macd_trend_following,
@@ -466,6 +489,7 @@ _BUILDERS = {
     "test-candidate-systematic-2": _systematic_ewmac_long_short,
     "test-candidate-systematic-3": _systematic_quality_value,
     "test-candidate-systematic-4": _systematic_cash_backed_growth,
+    "cross-sectional-momentum": _cross_sectional_momentum,
 }
 
 #: Stable ids the frontend can offer as one-click starting points.
@@ -483,6 +507,7 @@ SYSTEMATIC_TRADING_TEMPLATE_IDS: frozenset[str] = frozenset(
         "test-candidate-systematic-2",
         "test-candidate-systematic-3",
         "test-candidate-systematic-4",
+        "cross-sectional-momentum",
     }
 )
 

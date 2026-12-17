@@ -119,7 +119,10 @@ const COST_PROFILE_LABELS: Record<CostProfile, string> = {
 
 function costProfileOf(value: ExecutionConfig): CostProfile {
   for (const [profile, costs] of Object.entries(COST_PROFILES)) {
-    if (value.commission_bps === costs.commission_bps && value.slippage_bps === costs.slippage_bps) {
+    if (
+      value.commission_bps === costs.commission_bps &&
+      value.slippage_bps === costs.slippage_bps
+    ) {
       return profile as CostProfile;
     }
   }
@@ -196,15 +199,23 @@ function Field({
 export interface ExecutionFormProps {
   value: ExecutionConfig;
   onChange: (next: ExecutionConfig) => void;
+  ranked?: boolean;
 }
 
-export function ExecutionForm({ value, onChange }: ExecutionFormProps) {
+export function ExecutionForm({ value, onChange, ranked = false }: ExecutionFormProps) {
   const patch = (next: Partial<ExecutionConfig>) => onChange({ ...value, ...next });
   // Set from the Universe & window panel; here it only rules options out.
   const intradayBars = (value.bar_frequency ?? '1d') !== '1d';
 
   const sizingMeaning = SIZING_VALUE_MEANING[value.position_sizing];
   const allocation = isAllocationSizing(value.position_sizing);
+  const score = ranked
+    ? 'the cross-sectional percentile'
+    : 'the weighted share of entry components that agree';
+  const sizingExplainers = {
+    ...SIZING_EXPLAINERS,
+    signal_strength: `Portfolio allocation: target weights in proportion to each signal’s strength — ${score} — rebalanced across the shared book.`,
+  };
 
   return (
     <div className="space-y-4" data-testid="execution-form">
@@ -234,7 +245,7 @@ export function ExecutionForm({ value, onChange }: ExecutionFormProps) {
         <Field
           label="Position sizing"
           term="position_sizing"
-          explainer={SIZING_EXPLAINERS[value.position_sizing]}
+          explainer={sizingExplainers[value.position_sizing]}
         >
           {({ id, describedBy }) => (
             <Select
@@ -336,7 +347,7 @@ export function ExecutionForm({ value, onChange }: ExecutionFormProps) {
         </Field>
       </Section>
 
-      {allocation ? <AllocationSection value={value} patch={patch} /> : null}
+      {allocation ? <AllocationSection value={value} patch={patch} ranked={ranked} /> : null}
 
       <Section
         title="Entry & exit timing"
@@ -783,11 +794,16 @@ export function ExecutionForm({ value, onChange }: ExecutionFormProps) {
 function AllocationSection({
   value,
   patch,
+  ranked = false,
 }: {
   value: ExecutionConfig;
   patch: (next: Partial<ExecutionConfig>) => void;
+  ranked?: boolean;
 }) {
   const frequency = value.rebalance_frequency ?? ALLOCATION_DEFAULTS.rebalance_frequency;
+  const score = ranked
+    ? 'the cross-sectional percentile'
+    : 'the weighted share of entry components';
   return (
     <Section title="Portfolio allocation">
       <p data-testid="allocation-explainer" className="text-xs text-muted-foreground sm:col-span-2">
@@ -823,7 +839,7 @@ function AllocationSection({
       <Field
         label="Min allocation score"
         term="allocation_score"
-        explainer="Signals whose strength (the weighted share of entry components that agree) is below this get no allocation. Blank means every eligible signal counts."
+        explainer={`Signals whose strength (${score}) is below this get no allocation. Blank means every eligible signal counts.`}
         suffix="%"
       >
         {({ id, describedBy }) => (

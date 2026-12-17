@@ -123,11 +123,11 @@ buildable today with zero code — backtest those first.
       templates via `/signal-templates` + `/custom-rules`; there is no UI to
       create them. Highest-leverage single UI item: makes the whole indicator
       catalog user-reachable without new backend rules.
-- [ ] **F10 + U6** — portfolio-level execution: rank a universe by a feature,
-      rebalance on a schedule, hold N positions at target weights. This is the
-      one architecture decision here (per-instrument simulation becomes a
-      portfolio pass); it unlocks cross-sectional momentum rotation (B1), the
-      largest strategy family the research engine already has features for.
+- [x] **F10 + basic U6** — monthly long-only 12-1 / 52-week-high ranking,
+      top-decile entry and top-quintile retention feed the existing scheduled
+      target-weight allocator. The builder exposes the ranking controls. Still
+      open: mixed component/ranking specs, shorts, intraday ranking and a
+      holdings table on run detail.
 - [ ] **F12** — signal rules over `insider_activity` and
       `fca_short_interest` / `short_squeeze_score`. Scope: US insiders + UK
       shorts only; `finra_short_volume` has ~1 month of history and cannot
@@ -135,9 +135,9 @@ buildable today with zero code — backtest those first.
 - [ ] **F13** — `sizing_from_score`: scale position size by the weighted
       combine score. Cheap once F10 exists; not worth doing standalone.
 
-**Order** (decision): A1–A6 backtests → F11 → U7 → F10/U6 → F12/F13. F10 is
-deliberately last of the big items: it should be designed with real backtest
-evidence from A1–A6 in hand, not ahead of it.
+**Order** (decision): A1–A6 backtests → F11 → U7 → F12. F10's monthly momentum
+rotation and basic ranking controls have landed; its remaining extensions should
+be driven by measured strategy need rather than built speculatively.
 
 ## Phase 4 — Live market data (IBKR, US equities)
 

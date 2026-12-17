@@ -194,13 +194,70 @@ def test_the_new_rules_are_all_served(client):
 
 def test_templates_are_public_and_complete(client):
     body = client.get("/api/v1/strategy-templates").json()
-    assert body["total"] == 12
+    assert body["total"] == 13
     ids = {item["id"] for item in body["items"]}
     assert {"regime-trend", "regime-reversion", "macro-gated-trend", "quality-momentum"} <= ids
     assert {f"test-candidate-systematic-{number}" for number in range(1, 5)} <= ids
     for item in body["items"]:
-        assert item["components"], item["id"]
+        assert item["components"] or item["ranking"], item["id"]
         assert item["execution"]["commission_bps"] > 0, "a starter must not teach free turnover"
+
+
+# --- strategies -------------------------------------------------------------
+
+
+def ranked_strategy() -> dict:
+    return {
+        "name": "Ranked momentum",
+        "components": [],
+        "ranking": {
+            "feature": "momentum_12_1",
+            "entry_quantile": 0.9,
+            "exit_quantile": 0.8,
+            "require_uptrend": False,
+        },
+        "execution": {
+            "position_sizing": "equal_active",
+            "rebalance_frequency": "monthly",
+            "max_positions": 1,
+            "commission_bps": 1.0,
+            "slippage_bps": 2.0,
+        },
+    }
+
+
+def test_a_ranked_strategy_round_trips_and_runs_over_http(client, token, window):
+    created = client.post("/api/v1/strategies", json=ranked_strategy(), headers=auth(token))
+    assert created.status_code == 201, created.text
+    assert created.json()["ranking"] == ranked_strategy()["ranking"]
+    assert created.json()["warnings"] == []
+
+    response = client.post(
+        "/api/v1/runs",
+        json={
+            "strategy": ranked_strategy(),
+            "symbols": ["ZZTRND", "ZZMEAN"],
+            "start_date": window[0],
+            "end_date": window[1],
+        },
+        headers=auth(token),
+    )
+    assert response.status_code == 201, response.text
+    run = response.json()
+    assert run["model_available"] is True
+    assert run["strategy"]["ranking"]["feature"] == "momentum_12_1"
+    performance = client.get(f"/api/v1/runs/{run['id']}/performance", headers=auth(token))
+    assert performance.status_code == 200, performance.text
+    assert performance.json()["benchmark"]
+
+
+def test_an_unknown_ranking_field_is_rejected_instead_of_silently_defaulted(client, token):
+    body = ranked_strategy()
+    body["ranking"] = {**body["ranking"], "entry_qantile": 0.95}
+    response = client.post("/api/v1/strategies", json=body, headers=auth(token))
+    assert response.status_code == 422, response.text
+    assert "entry_qantile" in response.text
+    assert client.get("/api/v1/strategies", headers=auth(token)).json()["total"] == 0
 
 
 # --- strategies -------------------------------------------------------------

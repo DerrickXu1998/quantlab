@@ -38,7 +38,13 @@ from quantlab.execution.bars import BARS_PER_SESSION, is_intraday
 from quantlab.logging import get_logger
 from quantlab.research import errors
 from quantlab.signals.registry import get_rule
-from quantlab.strategy import StrategySpec, StrategyValidationError, compose, promote_legacy
+from quantlab.strategy import (
+    StrategySpec,
+    StrategyValidationError,
+    compose,
+    opening_rebalance,
+    promote_legacy,
+)
 
 logger = get_logger(__name__)
 
@@ -661,6 +667,7 @@ def _execute(
         requested_symbols,
         facts_by_symbol=facts_by_symbol,
         series=series,
+        start_date=start_date,
     )
     # Warm-up bars are inputs, not results: report only the requested window.
     in_window = [d for d in decisions if start_date <= d.date <= end_date]
@@ -673,7 +680,8 @@ def _execute(
     # order or a protective level lands; None for a daily run.
     minute_source = minutes.source_for(backend, spec.execution)
     result = simulate(
-        requested_symbols, bars_by_symbol, in_window, spec.execution, actions, minute_source
+        requested_symbols, bars_by_symbol, in_window, spec.execution, actions, minute_source,
+        window_start=opening_rebalance(spec, start_date),
     )
     checkpoint()
 
@@ -702,18 +710,15 @@ def _execute(
         if bars_by_symbol.get(symbol) and earliest.get(symbol, "9999-12-31") <= warmup_start
     )
 
-    entry_component = next(
-        (c for c in spec.components if c.role == "entry"), spec.components[0]
-    )
-    entry_rule = entry_component.resolve(0)
+    model_name, model_version, parameters = spec.legacy_model
 
     run = RunResult(
         id=run_id or uuid.uuid4().hex,
-        # Kept populated for clients that predate strategies: for a composed
-        # strategy these carry the first entry component.
-        model_name=entry_rule.name,
-        model_version=entry_rule.version,
-        parameters=entry_component.effective_parameters(0),
+        # Kept populated for clients that predate strategies: normally the first
+        # entry component; for a ranked strategy, the feature that drove it.
+        model_name=model_name,
+        model_version=model_version,
+        parameters=parameters,
         symbols=requested_symbols,
         start_date=start_date,
         end_date=end_date,

@@ -94,36 +94,26 @@ S6's gate applied to a breakout entry instead of a trend entry.
   the sharper test of the macro gate is on breakouts, which *do* fire into
   volatility spikes.
 
-## B. Blocked — what the strategy tab cannot express yet
+## B. Cross-sectional and blocked extensions
 
-### B1 — Cross-sectional momentum rotation *(still blocked: F10 is only partly supported)*
+### B1 — Cross-sectional momentum rotation *(supported: F10)*
 
 "Monthly, buy the top decile of the universe by 12-1 momentum, hold until it
-leaves the top quintile." Every feature needed already exists in the research
-engine (`momentum_12_1`, `cs_rank`, `residual_momentum`,
-`relative_strength`, `sector_neutral`), all point-in-time clean. What was
-missing is portfolio construction. Half of that now exists, and the half that
-B1 needs most does not.
+leaves the top quintile." The `cross-sectional-momentum` template now expresses
+exactly that through `StrategySpec.ranking`; a 52-week-high-proximity ranking and
+an optional close-above-SMA(200) gate are also available.
 
-- **F10, partially supported.** The portfolio-allocation sizing modes
-  (`equal_active`, `signal_strength`, `signal_inverse_volatility`; see
-  [EXECUTION_MODEL.md §4a](EXECUTION_MODEL.md#4a-portfolio-allocation-shared-capital-target-weights))
-  give the engine shared-capital target weights across held positions. They
-  also give it a scheduled rebalance (`rebalance_frequency`: `daily`, `weekly`,
-  `monthly`), a top-N cut by `max_positions`, per-name caps, a drift threshold
-  and a turnover cap.
-- **Still missing.** Nothing ranks a universe by a raw feature. The allocator's
-  top-N ranks only by the strategy's own entry score, and only among names
-  whose rules already fired. "Top decile by 12-1 momentum" is a rank across
-  instruments, and no per-instrument rule can express it. Full scheduled
-  cross-sectional momentum, including "hold until it leaves the top quintile",
-  is therefore **not** buildable yet. The remaining F10 work is a
-  feature-ranking input to the allocator. It touches `strategy/spec.py` (a
-  ranking block) and the allocator's selection step, which today ranks by
-  `(score, symbol)`.
-- **U6**: ranking controls in the strategy UI + a holdings table on run detail.
-  The allocation and rebalance controls themselves have shipped in the
-  builder's **Portfolio allocation** subsection.
+- **F10, supported for monthly long-only rotation.** `strategy/ranking.py`
+  computes causal 12-1 or 52-week-high features across the selected universe on
+  the first session of each month. It emits deterministic percentile scores and
+  applies the top-decile-entry/top-quintile-hold buffer. The existing allocation
+  modes (`equal_active`, `signal_strength`, `signal_inverse_volatility`) supply
+  shared-capital target weights, top-N selection, per-name caps and next-open
+  execution. This version deliberately does not mix a ranking with ordinary
+  entry/exit components, shorts or intraday bars.
+- **U6, basic controls supported.** The builder edits the feature, quantiles and
+  trend gate and preserves them through save/clone. A holdings table on run
+  detail remains future work.
 
 ### B2 — Pairs / statistical arbitrage *(blocked: F1, F2 — already registered)*
 
@@ -192,7 +182,6 @@ scale by trailing volatility.
    so every score is 1 and `signal_strength` adds nothing on top. Testing
    conviction weighting needs an idea with two or more weighted entry
    components.
-5. **F10 remainder + U6** (feature ranking). Shared-capital target weights and
-   scheduled rebalancing have landed. What is left is ranking a universe by a
-   feature, which B1 needs. It is still the only item here that is an
-   architecture decision rather than an increment. Do it before B4.
+5. ~~**F10 + basic U6**~~ — done: monthly cross-sectional momentum ranking and
+   its builder controls. The remaining holdings table and mixed/short/intraday
+   ranking extensions should wait for real backtest evidence from B1.

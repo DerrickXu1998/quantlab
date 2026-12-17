@@ -13,14 +13,16 @@ strategy re-runnable rather than merely re-readable.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from quantlab.execution.config import DEFAULT_EXECUTION, ExecutionConfig
+from quantlab.execution.config import ALLOCATION_SIZING, DEFAULT_EXECUTION, ExecutionConfig
 from quantlab.signals.registry import ROLES, SignalRule, get_rule
 
 #: How the active components on a date are reduced to one decision.
 COMBINE_LOGIC: tuple[str, ...] = ("all", "any", "majority", "weighted")
+
+RANKING_FEATURES: tuple[str, ...] = ("momentum_12_1", "high_52_week")
 
 
 class StrategyValidationError(ValueError):
@@ -126,6 +128,68 @@ class StrategyComponent:
         )
 
 
+def opening_rebalance(strategy: Any, start_date: str | None) -> str | None:
+    """The engine's ``window_start`` for a StrategySpec or its stored dict:
+    a ranked strategy ranks on the window's first session, so it rebalances
+    there; anything else returns None and waits for the next period, as
+    runs recorded before ranking did."""
+    ranking = (
+        strategy.get("ranking") if isinstance(strategy, dict)
+        else getattr(strategy, "ranking", None)
+    )
+    return start_date if ranking else None
+
+
+@dataclass(frozen=True)
+class RankingSpec:
+    """A monthly cross-sectional ranking and its entry/hold rank buffers."""
+
+    feature: str = "momentum_12_1"
+    entry_quantile: float = 0.90
+    exit_quantile: float = 0.80
+    require_uptrend: bool = False
+
+    def __post_init__(self) -> None:
+        if self.feature not in RANKING_FEATURES:
+            raise StrategyValidationError(
+                f"ranking.feature: {self.feature!r} is not one of {RANKING_FEATURES}"
+            )
+        if not 0.0 < self.exit_quantile < self.entry_quantile < 1.0:
+            raise StrategyValidationError(
+                "ranking quantiles must satisfy 0 < exit_quantile < entry_quantile < 1"
+            )
+
+    @property
+    def lookback_days(self) -> int:
+        # 12-1 reads t-252; the 52-week-high window needs 252 closes including t.
+        return 253
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RankingSpec:
+        if not isinstance(data, dict):
+            raise StrategyValidationError("ranking: expected an object")
+        unknown = sorted(set(data) - set(cls.__dataclass_fields__))
+        if unknown:
+            raise StrategyValidationError(f"ranking: unknown field(s) {', '.join(unknown)}")
+        uptrend = data.get("require_uptrend", False)
+        if not isinstance(uptrend, bool):  # bool("false") is True
+            raise StrategyValidationError("ranking.require_uptrend: expected true or false")
+        try:
+            entry = float(data.get("entry_quantile", 0.90))
+            exit_ = float(data.get("exit_quantile", 0.80))
+        except (TypeError, ValueError) as exc:
+            raise StrategyValidationError(f"ranking: {exc}") from exc
+        return cls(
+            feature=data.get("feature", "momentum_12_1"),
+            entry_quantile=entry,
+            exit_quantile=exit_,
+            require_uptrend=uptrend,
+        )
+
+
 @dataclass(frozen=True)
 class StrategySpec:
     """A complete, executable strategy."""
@@ -142,6 +206,7 @@ class StrategySpec:
     #: window of 3 lets a confirmation arrive a couple of sessions late.
     combine_window_days: int = 1
     execution: ExecutionConfig = DEFAULT_EXECUTION
+    ranking: RankingSpec | None = None
 
     def __post_init__(self) -> None:
         self.validate()
@@ -151,7 +216,7 @@ class StrategySpec:
     def validate(self) -> None:
         if not self.name or not self.name.strip():
             raise StrategyValidationError("name is required")
-        if not self.components:
+        if not self.components and self.ranking is None:
             raise StrategyValidationError("a strategy needs at least one component")
         for logic_field in ("entry_logic", "exit_logic"):
             value = getattr(self, logic_field)
@@ -167,7 +232,29 @@ class StrategySpec:
         for index, component in enumerate(self.components):
             component.validate(index)
 
-        if not self.by_role("entry"):
+        if self.ranking is not None:
+            if self.components:
+                raise StrategyValidationError(
+                    "ranking cannot be combined with rule components in this version"
+                )
+            if self.execution.position_sizing not in ALLOCATION_SIZING:
+                raise StrategyValidationError(
+                    "ranking requires portfolio allocation sizing "
+                    f"({', '.join(ALLOCATION_SIZING)})"
+                )
+            if self.execution.allow_shorts:
+                raise StrategyValidationError("ranking is long-only in this version")
+            if self.execution.min_holding_days:
+                # A ranking exits a name once, the month it leaves the hold
+                # band; an exit refused as too soon would never come again.
+                raise StrategyValidationError(
+                    "ranking cannot use a minimum holding period in this version"
+                )
+            if self.execution.bar_frequency != "1d":
+                raise StrategyValidationError("ranking requires daily bars")
+            if self.execution.allocation().frequency != "monthly":
+                raise StrategyValidationError("ranking requires monthly rebalancing")
+        elif not self.by_role("entry"):
             raise StrategyValidationError(
                 "a strategy needs at least one entry component -- filters gate "
                 "entries but can never open a position on their own"
@@ -219,14 +306,25 @@ class StrategySpec:
         return self._lookback(lambda rule, component: rule.lookback_days)
 
     def _lookback(self, per_component) -> int:
-        """The deepest component's warm-up (as ``per_component`` measures it),
-        plus the agreement window and execution's own -- one formula for both
-        measures, so they can only differ in that one term."""
+        """The deepest input's warm-up, plus any execution requirement."""
+        if self.ranking is not None:
+            return self.ranking.lookback_days + self.execution.extra_lookback_days
         deepest = max(
             per_component(component.resolve(index), component)
             for index, component in enumerate(self.components)
         )
         return deepest + self.combine_window_days - 1 + self.execution.extra_lookback_days
+
+    @property
+    def legacy_model(self) -> tuple[str, str, dict[str, Any]]:
+        """``(model_name, model_version, parameters)`` for clients that predate
+        strategies: the first entry component, or for a ranked strategy the
+        feature that drove it."""
+        if self.ranking is not None:
+            return self.ranking.feature, "1.0.0", self.ranking.to_dict()
+        entry = next((c for c in self.components if c.role == "entry"), self.components[0])
+        rule = entry.resolve(0)
+        return rule.name, rule.version, entry.effective_parameters(0)
 
     @property
     def warnings(self) -> list[str]:
@@ -237,6 +335,13 @@ class StrategySpec:
         that only ever exits on a stop.
         """
         out: list[str] = []
+        if self.ranking is not None:
+            if self.execution.has_protective_exit:
+                out.append(
+                    "A name a stop, target or holding limit sells is bought back at the next "
+                    "monthly rebalance while it still ranks inside the hold band."
+                )
+            return out
         if not self.by_role("exit"):
             if self.execution.stop_loss_pct is None and self.execution.max_holding_days is None:
                 out.append(
@@ -266,7 +371,7 @@ class StrategySpec:
     # -- serialisation -----------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "name": self.name,
             "description": self.description,
             "components": [c.to_dict() for c in self.components],
@@ -277,6 +382,9 @@ class StrategySpec:
             "combine_window_days": self.combine_window_days,
             "execution": self.execution.to_dict(),
         }
+        if self.ranking is not None:
+            out["ranking"] = self.ranking.to_dict()
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> StrategySpec:
@@ -290,15 +398,24 @@ class StrategySpec:
         if unknown:
             raise StrategyValidationError(f"strategy: unknown field(s) {', '.join(unknown)}")
 
-        raw_components = data.get("components")
-        if not isinstance(raw_components, list) or not raw_components:
+        raw_components = data.get("components", [])
+        if not isinstance(raw_components, list):
+            raise StrategyValidationError("components: expected an array")
+        if not raw_components and data.get("ranking") is None:
             raise StrategyValidationError(
                 "a strategy needs at least one component -- add an entry signal"
             )
 
         try:
             execution = ExecutionConfig.from_dict(data.get("execution"))
+            ranking = (
+                RankingSpec.from_dict(data["ranking"])
+                if data.get("ranking") is not None
+                else None
+            )
         except ValueError as exc:
+            if isinstance(exc, StrategyValidationError):
+                raise
             raise StrategyValidationError(f"execution: {exc}") from exc
 
         return cls(
@@ -314,6 +431,7 @@ class StrategySpec:
             exit_threshold=float(data.get("exit_threshold", 1.0)),
             combine_window_days=int(data.get("combine_window_days", 1)),
             execution=execution,
+            ranking=ranking,
         )
 
     def with_execution(self, execution: ExecutionConfig) -> StrategySpec:

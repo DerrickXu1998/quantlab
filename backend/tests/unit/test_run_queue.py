@@ -74,6 +74,35 @@ def test_submit_returns_a_queued_run_at_once(client, symbols):
     _drain(client)
 
 
+def test_a_ranked_strategy_can_be_queued_and_completed(client, symbols):
+    body = {
+        "strategy": {
+            "name": "Ranked",
+            "components": [],
+            "ranking": {"feature": "momentum_12_1"},
+            "execution": {
+                "position_sizing": "equal_active",
+                "rebalance_frequency": "monthly",
+                "max_positions": 1,
+            },
+        },
+        "symbols": symbols,
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+    }
+    response = client.post("/api/v1/runs", json=body)
+    assert response.status_code == 202, response.text
+    queued = response.json()
+    assert queued["model_name"] == "momentum_12_1"
+    assert queued["parameters"]["entry_quantile"] == 0.9
+    assert queued["strategy"]["components"] == []
+
+    assert _step(client) == queued["id"]
+    completed = client.get(f"/api/v1/runs/{queued['id']}").json()
+    assert completed["status"] == "completed", completed["error"]
+    assert completed["signal_count"] > 0
+
+
 def test_bad_requests_are_refused_before_queueing(client, symbols):
     before = client.get("/api/v1/runs").json()["total"]
 

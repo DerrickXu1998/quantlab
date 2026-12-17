@@ -621,3 +621,34 @@ def test_a_deeper_parameter_loads_more_warm_up_but_does_not_shorten_the_window(t
         symbols=[symbol], start_date="2024-07-01", end_date="2024-12-31",
     )
     assert prepared is not None
+
+
+def test_ranked_strategy_runs_with_its_own_warmup_and_metadata(conn):
+    from quantlab.execution import ExecutionConfig
+    from quantlab.strategy import RankingSpec, StrategySpec
+
+    strategy = StrategySpec(
+        name="ranked momentum",
+        components=(),
+        ranking=RankingSpec(),
+        execution=ExecutionConfig(
+            position_sizing="equal_active",
+            rebalance_frequency="monthly",
+            max_positions=1,
+            commission_bps=0.0,
+            slippage_bps=0.0,
+            max_volume_participation=None,
+        ),
+    )
+    result = run_experiment(
+        conn,
+        strategy=strategy,
+        symbols=_symbols(conn),
+        start_date="2024-01-01",
+        end_date="2024-12-31",
+    )
+    assert result.signals
+    assert result.model_name == "momentum_12_1"
+    assert result.parameters["entry_quantile"] == 0.9
+    assert result.execution_summary["loaded_from"] < "2023-01-01"
+    assert all(decision.data_window_end <= decision.date for decision in result.signals)

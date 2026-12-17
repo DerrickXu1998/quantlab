@@ -371,6 +371,20 @@ class ExecutionConfig:
         """Bars a year, for annualising volatility and accruing borrow."""
         return SESSIONS_PER_YEAR * self.bars_per_session
 
+    @property
+    def has_protective_exit(self) -> bool:
+        """A stop, target or holding limit can close a position on its own."""
+        return any(
+            value is not None
+            for value in (
+                self.stop_loss_pct,
+                self.take_profit_pct,
+                self.trailing_stop_pct,
+                self.atr_stop_multiple,
+                self.max_holding_days,
+            )
+        )
+
     # -- warm-up -----------------------------------------------------------
 
     @property
@@ -597,9 +611,9 @@ class ExecutionConfig:
             + ("." if allocation.target_exposure >= 1 else "; the rest stays in cash.")
         )
         score = (
-            "A signal's score is the weight of the entry components that fired divided by "
-            "the weight of all entry components, so 1 means every entry component agreed; "
-            "filters and exit components do not count."
+            "For component strategies, a signal's score is the weight of entry components "
+            "that fired divided by the weight of all entry components; filters and exits do "
+            "not count. For ranked strategies, it is the name's cross-sectional percentile."
         )
         if self.position_sizing == "equal_active":
             # The score does not set weights here, but it still decides who is
@@ -639,9 +653,10 @@ class ExecutionConfig:
         )
         if allocation.min_score > 0:
             out.append(
-                f"Signals with a score below {allocation.min_score:.2f} (under "
-                f"{allocation.min_score:.1%} of the entry-component weight agreeing) get no "
-                "allocation."
+                f"Signals with a score below {allocation.min_score:.2f} get no allocation: "
+                f"for component strategies, under {allocation.min_score:.1%} of the "
+                "entry-component weight agreeing; for ranked strategies, below that "
+                "cross-sectional percentile."
             )
         if self.max_positions is not None:
             out.append(

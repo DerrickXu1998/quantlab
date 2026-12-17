@@ -28,7 +28,7 @@ def ch_settings(url: str, password: str = "") -> dict:
         "host": parsed.hostname or "localhost",
         "port": parsed.port or (8443 if secure else 8123),
         "username": unquote(parsed.username or "default"),
-        "password": password or unquote(parsed.password or ""),
+        "password": unquote(parsed.password) if parsed.password is not None else password,
         "database": (parsed.path or "/").lstrip("/") or "default",
         "secure": secure,
     }

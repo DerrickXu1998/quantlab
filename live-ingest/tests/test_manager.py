@@ -102,7 +102,7 @@ def world_with(**manager_kwargs):
         collectors[owner] = FakeCollector(owner, host, clock)
         return collectors[owner]
 
-    manager = Manager(gateways, make_collector, max_gateways=2, clock=clock, **manager_kwargs)
+    manager = Manager(gateways, make_collector, clock=clock, **manager_kwargs)
     return manager, gateways, collectors, clock
 
 
@@ -294,6 +294,19 @@ def test_a_restarted_manager_adopts_gateways_and_restarts_stopped_ones(world):
     assert rejected in gateways.removed and "c" not in m.sessions
     # Adopted gateways were connected before: no first-login timeout for them.
     assert m.sessions["b"].was_connected
+
+
+def test_a_restarted_manager_enforces_its_gateway_cap():
+    m, gateways, collectors, clock = world_with(max_gateways=1)
+    for user in ("a", "b"):
+        name = gateway_name(user)
+        gateways.containers[name] = GatewayInfo(name, user, f"ib-{user}", "paper", "running")
+
+    scenario(m.adopt)
+
+    assert set(m.sessions) == {"a"}
+    assert m._active() == 1
+    assert gateways.removed == [gateway_name("b")]
 
 
 def test_a_connected_gateway_that_stops_is_started_again(world):

@@ -517,6 +517,15 @@ class ExecutionConfigModel(BaseModel):
     bar_frequency: Literal["1d", "1h", "15m", "5m"] = "1d"
 
 
+class RankingSpecModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    feature: Literal["momentum_12_1", "high_52_week"] = "momentum_12_1"
+    entry_quantile: float = 0.90
+    exit_quantile: float = 0.80
+    require_uptrend: bool = False
+
+
 class StrategyRequest(BaseModel):
     name: str
     description: str = ""
@@ -527,6 +536,7 @@ class StrategyRequest(BaseModel):
     exit_threshold: float = 1.0
     combine_window_days: int = 1
     execution: ExecutionConfigModel = ExecutionConfigModel()
+    ranking: RankingSpecModel | None = None
 
 
 class Strategy(StrategyRequest):
