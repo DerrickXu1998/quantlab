@@ -251,6 +251,30 @@ describe('run results, with execution criteria', () => {
     );
   });
 
+  it('reports a ranked strategy by its ranking, not by component logic it never used', async () => {
+    const run = runWithStrategy();
+    renderResults({
+      ...run,
+      strategy: {
+        ...run.strategy!,
+        name: 'Cross-sectional momentum',
+        components: [],
+        ranking: {
+          feature: 'momentum_12_1',
+          entry_quantile: 0.9,
+          exit_quantile: 0.8,
+          require_uptrend: true,
+        },
+      },
+    });
+
+    const provenance = await screen.findByTestId('run-strategy');
+    expect(provenance).toHaveTextContent(
+      'Top 10% by 12–1 month momentum, held while in the top 20%, above SMA200',
+    );
+    expect(provenance).not.toHaveTextContent(/to enter|agreement window/);
+  });
+
   it('keeps an independent-sizing run reading as it always has', async () => {
     renderResults(runWithStrategy());
     const execution = await screen.findByTestId('run-execution');

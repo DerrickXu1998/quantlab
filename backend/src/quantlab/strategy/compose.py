@@ -193,6 +193,7 @@ def compose(
     symbols: Iterable[str] | None = None,
     facts_by_symbol: dict[str, Any] | None = None,
     series: dict[str, list[Any]] | None = None,
+    start_date: str | None = None,
 ) -> tuple[list[Decision], CompositionStats]:
     """Evaluate ``spec`` over each instrument and emit its decisions.
 
@@ -203,8 +204,16 @@ def compose(
     that have them. A symbol missing from it simply has none, and the rules
     that read facts shut their gates rather than treating absence as zero
     (docs/FUNDAMENTALS.md §5.5).
+
+    ``start_date``: where the reported window opens. A ranked strategy also
+    ranks on its first session, so a run starting mid-month is not in cash
+    until the next month.
     """
     selection = sorted(symbols) if symbols is not None else sorted(bars_by_symbol)
+    if spec.ranking is not None:
+        from quantlab.strategy.ranking import compose_ranking
+
+        return compose_ranking(spec.ranking, bars_by_symbol, selection, start_date=start_date)
     entries = [(i, c) for i, c in enumerate(spec.components) if c.role == "entry"]
     exits = [(i, c) for i, c in enumerate(spec.components) if c.role == "exit"]
     filters = [(i, c) for i, c in enumerate(spec.components) if c.role == "filter"]

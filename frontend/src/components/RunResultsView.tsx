@@ -3,7 +3,7 @@ import { AlertTriangle, Ban, Hourglass, Info, TriangleAlert } from 'lucide-react
 import { useState } from 'react';
 import type { Run } from '../api/client';
 import type { ExecutionConfig, RunDetailV2 } from '../api/types';
-import { FILL_TIMING_SHORT, isAllocationSizing } from '../api/types';
+import { FILL_TIMING_SHORT, isAllocationSizing, rankingLine } from '../api/types';
 import { allocationChips } from '../strategies/executionSummary';
 import { navigate } from '../chrome/router';
 import { useRunPerformance } from '../quantlab/data/useRunPerformance';
@@ -510,30 +510,39 @@ function StrategyProvenance({ run }: { run: RunDetailV2 }) {
     >
       <p className="type-label text-muted-foreground">Strategy executed</p>
       <p className="mt-1 text-xs">{strategy.name}</p>
-      <ul className="mt-2 space-y-1">
-        {strategy.components.map((component, index) => (
-          <li
-            key={`${component.rule_name}-${component.role}-${index}`}
-            className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-          >
-            <StatusBadge tone={component.role === 'entry' ? 'active' : 'idle'}>
-              {component.role}
-            </StatusBadge>
-            <span className="font-mono">{component.rule_name}</span>
-            <span className="font-mono tabular-nums">
-              {Object.entries(component.parameters ?? {})
-                .map(([key, value]) => `${key}=${String(value)}`)
-                .join(', ')}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-2 text-xs text-muted-foreground">
-        <span className="font-mono uppercase tracking-[0.12em]">{strategy.entry_logic}</span> to
-        enter, <span className="font-mono uppercase tracking-[0.12em]">{strategy.exit_logic}</span>{' '}
-        to exit, agreement window{' '}
-        <span className="font-mono tabular-nums">{strategy.combine_window_days}</span>
-      </p>
+      {strategy.ranking ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          <StatusBadge tone="active">ranking</StatusBadge> {rankingLine(strategy.ranking)}
+        </p>
+      ) : (
+        <>
+          <ul className="mt-2 space-y-1">
+            {strategy.components.map((component, index) => (
+              <li
+                key={`${component.rule_name}-${component.role}-${index}`}
+                className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+              >
+                <StatusBadge tone={component.role === 'entry' ? 'active' : 'idle'}>
+                  {component.role}
+                </StatusBadge>
+                <span className="font-mono">{component.rule_name}</span>
+                <span className="font-mono tabular-nums">
+                  {Object.entries(component.parameters ?? {})
+                    .map(([key, value]) => `${key}=${String(value)}`)
+                    .join(', ')}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-muted-foreground">
+            <span className="font-mono uppercase tracking-[0.12em]">{strategy.entry_logic}</span> to
+            enter,{' '}
+            <span className="font-mono uppercase tracking-[0.12em]">{strategy.exit_logic}</span> to
+            exit, agreement window{' '}
+            <span className="font-mono tabular-nums">{strategy.combine_window_days}</span>
+          </p>
+        </>
+      )}
       {execution ? (
         <p data-testid="run-execution" className="mt-1 text-xs text-muted-foreground">
           {executionChips(execution as ExecutionConfig).join(' \u00b7 ')}

@@ -650,7 +650,9 @@ def _run_response(
     queued = run["status"] == "queued" and queue is not None and run["id"] in queue
     run["queue_position"] = queue.index(run["id"]) + 1 if queued else None
     snapshot = run.get("custom_rule")
-    if snapshot is not None and resolved_rules is not None:
+    if (run.get("strategy") or {}).get("ranking") is not None:
+        run["model_available"] = True
+    elif snapshot is not None and resolved_rules is not None:
         # A custom-rule run is reproducible from its snapshot, but
         # "model_available" answers "could I run this rule again": false once
         # the rule is deleted (or owned by someone else). Batch-resolved by

@@ -45,10 +45,14 @@ class MinuteRoller:
             self._first_minute = start
         closed = None
         if self._open is not None and start > self._open.start:
+            if cumulative_volume is not None:
+                self._open.volume_now = cumulative_volume
             closed = self._close()
         if self._open is None:
             # The new minute starts where the last one ended, when that is known.
             base = self._last_volume if self._last_volume is not None else cumulative_volume
+            if base is not None and cumulative_volume is not None and cumulative_volume < base:
+                base = cumulative_volume
             self._open = _Open(start, price, price, price, price, base, cumulative_volume)
         elif start == self._open.start:
             bar = self._open

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from quantlab_live.config import ch_settings
 from quantlab_live.contracts import ib_symbol
 from quantlab_live.hours import market_state
 from quantlab_live.minutes import MinuteRoller
@@ -66,9 +67,9 @@ def test_minutes_roll_and_the_partial_first_minute_is_dropped():
         "high": 13.0,
         "low": 9.0,
         "close": 9.0,
-        # 1350 at minute 1's last tick, less 1000 where minute 0 ended: the
-        # shares traded before minute 1's first tick belong to minute 1 too.
-        "volume": 350,
+        # The first tick of minute 2 carries the cumulative volume through
+        # minute 1, including the trades since minute 1's last tick.
+        "volume": 400,
     }
 
 
@@ -80,6 +81,27 @@ def test_a_quiet_minute_closes_on_the_clock_and_late_ticks_are_ignored():
     assert roller.flush(ts(1, 59)) is None
     bar = roller.flush(ts(2, 1))
     assert bar is not None and bar["high"] == 10.5 and bar["close"] == 10.5
+
+
+def test_a_reset_cumulative_volume_starts_the_new_bar_from_zero():
+    roller = MinuteRoller()
+    roller.add(10.0, 1000, ts(0, 30))
+    roller.add(11.0, 1200, ts(1, 0))
+    assert roller.add(12.0, 1300, ts(2, 0))["volume"] == 100
+    roller.add(12.0, 20, ts(3, 0))
+    closed = roller.add(12.0, 50, ts(4, 0))
+
+    assert closed["start"] == int(ts(3, 0))
+    assert closed["volume"] == 30
+
+
+def test_the_clickhouse_url_password_wins_over_the_environment():
+    settings = ch_settings("clickhouse://default:in-url@clickhouse:8123/quantlab", "from-env")
+    assert settings["password"] == "in-url"
+    assert (
+        ch_settings("clickhouse://default@clickhouse:8123/quantlab", "from-env")["password"]
+        == "from-env"
+    )
 
 
 HOURS = "20261015:0930-20261015:1600;20261016:0930-20261016:1300;20261017:CLOSED"

@@ -531,10 +531,18 @@ and no cap respectively (`ExecutionConfig.allocation()`). A legacy config
 serialises exactly as it did before, so stored runs and their hashes are
 unchanged.
 
-Out of scope: mean-variance optimisation, sector or factor constraints, and
-**ranking a universe by a raw feature** (12-1 momentum, `cs_rank`). The
-allocator ranks only by the strategy's own score, among names the strategy has
-already decided to enter.
+A `StrategySpec.ranking` supplies an alternative to component-based entries for
+monthly long-only rotation. `strategy/ranking.py` ranks the selected universe by
+causal 12-1 momentum or 52-week-high proximity on the first union-calendar
+session of each month. Its percentile becomes the allocation score, so the
+existing top-N and weighting rules apply unchanged. Entry uses the top decile;
+an existing holding remains until it leaves the top quintile. An optional gate
+requires close above its 200-session SMA. Ranking specs cannot be mixed with
+ordinary components, shorts or intraday bars in this version.
+
+Out of scope: mean-variance optimisation and sector or factor constraints.
+Without a ranking spec, the allocator still ranks only by the strategy's own
+score among names whose rules already decided to enter.
 
 ---
 

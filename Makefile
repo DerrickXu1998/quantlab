@@ -18,7 +18,7 @@ CONTRACT_SRC := quantlab_specs/specs/006-warehouse-experiments/contracts/openapi
 CONTRACT_COPY := backend/contracts/openapi.yaml
 
 .PHONY: help up dev down live-logs build seed logs shell docker-shell test smoke check-warehouse hash dump-hash gen-api \
-	check-contract sync-contract migrate signals store-test db-shell ch-shell destroy
+	check-contract sync-contract migrate signals store-test test-warehouse db-shell ch-shell destroy
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -81,12 +81,16 @@ shell: docker-shell ## Alias for docker-shell
 
 test: check-contract ## Run backend pytest and frontend vitest inside containers (no host toolchain needed)
 	$(COMPOSE) build backend
-	$(COMPOSE) run --rm --no-deps backend python -m pytest -q
+	$(COMPOSE) run --rm --no-deps -e QUANTLAB_DB_URL= -e QUANTLAB_CH_URL= -e QUANTLAB_AUTH_REQUIRED=false backend python -m pytest -q
 	docker build --target build -t quantlab-frontend-test ./frontend
 	# --maxWorkers=2: one jsdom worker per CPU starves the suite badly enough
 	# that findBy* queries time out -- six tests fail, none of them real. Capping
 	# it is both deterministic and faster. CI runs the identical command.
 	docker run --rm quantlab-frontend-test npx vitest run --maxWorkers=2 --minWorkers=1
+
+test-warehouse: migrate ## Run the experiment-store contract against SQLite and the configured Postgres catalog
+	$(COMPOSE) build backend
+	$(COMPOSE) run --rm -e QUANTLAB_AUTH_REQUIRED=false backend python -m pytest tests/unit/test_experiment_store.py -q
 
 smoke: ## Run the end-to-end smoke check (health, seeded data, per-rule signals, UI)
 	bash scripts/smoke.sh

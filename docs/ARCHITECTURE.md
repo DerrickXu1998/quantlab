@@ -456,17 +456,13 @@ were assessed and rejected, and the UK/US asymmetry in what is free.
    against real history. `ingest_corporate_actions` exists and Yahoo is the only free source of
    UK actions; it simply has not been run. Until it is, splits in this data are invisible and
    any signal sitting on an ex-date is suspect.
-2. **`make test` fails in containers.** Compose sets `QUANTLAB_CH_URL` on the `backend` service,
-   so `--no-deps` points the app at an absent ClickHouse and every data route 503s. Unset the two
-   warehouse vars and the same container is green (**204 passed / 10 skipped**). The gate
-   currently cannot distinguish a real regression from an absent warehouse.
-3. **Ingest coverage is uneven.** Six of eight adapters have never written a row: SEC EDGAR,
+2. **Ingest coverage is uneven.** Six of eight adapters have never written a row: SEC EDGAR,
    Companies House, OpenFIGI, FRED and CSV are wired and untested against the warehouse, and
    Stooq has only ever been a fallback behind Yahoo. The US/UK fundamentals halves of the
    platform are unexercised.
-4. **No intraday.** The schema is ready (`ts` is `DateTime64`); free sources cap intraday history
+3. **No intraday.** The schema is ready (`ts` is `DateTime64`); free sources cap intraday history
    too short to model on. Adding a licensed minute feed is an adapter, not a migration.
-5. **No backtester.** Feature generation and strategy simulation are kept separate deliberately.
+4. **No backtester.** Feature generation and strategy simulation are kept separate deliberately.
    `research/performance.py` is a long-only, equal-weight, zero-cost mark-to-market — it ships
    its own `assumptions[]` in the payload and is explicitly not tradeable.
 

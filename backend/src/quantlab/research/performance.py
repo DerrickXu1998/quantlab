@@ -495,6 +495,7 @@ def compute_performance(
     corporate_actions: dict | None = None,
     minute_source: Any = None,
     simulated: Any = None,
+    opening_rebalance: str | None = None,
 ) -> RunPerformance:
     """The whole answer for one run, from its signals and its window's bars.
 
@@ -522,7 +523,8 @@ def compute_performance(
     # period being measured, and a curve that began in the warm-up would put a
     # flat stretch of untraded capital at the front of every result.
     result = simulated if simulated is not None else simulate(
-        symbols, bars_by_symbol, to_decisions(signals), config, corporate_actions, minute_source
+        symbols, bars_by_symbol, to_decisions(signals), config, corporate_actions, minute_source,
+        window_start=opening_rebalance,
     )
 
     trades = [

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as apiClient from '../../src/api/client';
 import type { Instrument } from '../../src/api/client';
-import type { CombineLogic, ExecutionConfig, StrategySpec } from '../../src/api/types';
+import type { CombineLogic, ExecutionConfig, RankingSpec, StrategySpec } from '../../src/api/types';
 import { DEFAULT_EXECUTION } from '../../src/api/types';
 import { RunsProvider } from '../../src/runs/RunsContext';
 import { StrategyBuilder } from '../../src/strategies/StrategyBuilder';
@@ -20,6 +20,7 @@ import {
   roleRefusal,
   specToDraft,
 } from '../../src/strategies/strategyModel';
+import { templateToDraft } from '../../src/strategies/templates';
 import { adxFilter, catalog, macdCrossover, rsiThreshold, templates } from './fixtures';
 
 vi.mock('../../src/api/client', async (importOriginal) => {
@@ -73,7 +74,10 @@ async function openBuilder() {
 }
 
 /** The library shows one list at a time: Mine, Templates or Signals. */
-async function showList(person: ReturnType<typeof userEvent.setup>, list: 'Mine' | 'Templates' | 'Signals') {
+async function showList(
+  person: ReturnType<typeof userEvent.setup>,
+  list: 'Mine' | 'Templates' | 'Signals',
+) {
   await person.click(screen.getByRole('tab', { name: new RegExp(`^${list}`) }));
 }
 
@@ -175,6 +179,124 @@ describe('the plain-English summary', () => {
   });
 });
 
+describe('cross-sectional ranking in the draft', () => {
+  const ranking: RankingSpec = {
+    feature: 'momentum_12_1',
+    entry_quantile: 0.9,
+    exit_quantile: 0.8,
+    require_uptrend: true,
+  };
+  const rankedDraft = () => ({
+    ...emptyDraft('Ranked'),
+    ranking: { ...ranking },
+    execution: {
+      ...DEFAULT_EXECUTION,
+      position_sizing: 'equal_active' as const,
+      rebalance_frequency: 'monthly' as const,
+    },
+  });
+
+  it('round-trips ranking and keeps an ordinary draft explicitly non-ranking', () => {
+    const spec = draftToSpec(rankedDraft(), catalog);
+
+    expect(spec.components).toEqual([]);
+    expect(spec.ranking).toEqual(ranking);
+    expect(specToDraft(spec, catalog).ranking).toEqual(ranking);
+    expect(emptyDraft().ranking).toBeNull();
+    expect(draftToSpec(emptyDraft(), catalog).ranking).toBeNull();
+    expect(specToDraft(draftToSpec(emptyDraft(), catalog), catalog).ranking).toBeNull();
+  });
+
+  it('allows an empty, valid ranking strategy and enforces its quantile ordering', () => {
+    expect(draftBlockers(rankedDraft())).toEqual([]);
+
+    for (const patch of [
+      { entry_quantile: 0 },
+      { entry_quantile: 1 },
+      { exit_quantile: 0 },
+      { exit_quantile: 0.9 },
+      { exit_quantile: 0.95 },
+      { entry_quantile: Number.NaN },
+    ]) {
+      const draft = { ...rankedDraft(), ranking: { ...ranking, ...patch } };
+      expect(draftBlockers(draft).join(' '), JSON.stringify(patch)).toMatch(
+        /0 < exit quantile < entry quantile < 1/,
+      );
+    }
+    expect(
+      draftBlockers({ ...rankedDraft(), components: [componentFor(rsiThreshold, 'entry')] }).join(
+        ' ',
+      ),
+    ).toMatch(/instead of rule components/);
+  });
+
+  it('enforces daily, long-only, allocated, monthly execution for ranking', () => {
+    for (const [execution, message] of [
+      [{ bar_frequency: '1h' as const }, /daily bars/],
+      [{ allow_shorts: true }, /long-only/],
+      [{ position_sizing: 'equal_weight' as const }, /allocation sizing/],
+      [{ rebalance_frequency: 'weekly' as const }, /monthly rebalancing/],
+      [{ rebalance_frequency: null }, /monthly rebalancing/],
+      [{ min_holding_days: 5 }, /minimum holding period/],
+    ] as const) {
+      const draft = {
+        ...rankedDraft(),
+        execution: { ...rankedDraft().execution, ...execution },
+      };
+      expect(draftBlockers(draft).join(' ')).toMatch(message);
+    }
+  });
+
+  it('rejects stale weighted logic and describes the ranking percentile as the score', () => {
+    expect(draftBlockers({ ...rankedDraft(), entry_logic: 'weighted' }).join(' ')).toMatch(
+      /no components to combine/,
+    );
+    expect(draftBlockers({ ...rankedDraft(), exit_logic: 'weighted' }).join(' ')).toMatch(
+      /no components to combine/,
+    );
+
+    for (const position_sizing of ['signal_strength', 'signal_inverse_volatility'] as const) {
+      expect(describeAllocation({ ...rankedDraft().execution, position_sizing }, true)).toMatch(
+        /signal strength \(the cross-sectional percentile\)/,
+      );
+    }
+  });
+
+  it('describes monthly entry, retention, feature and the optional SMA200 gate', () => {
+    const sentence = describeStrategy(rankedDraft(), catalog);
+
+    expect(sentence).toMatch(/Each month, enter the top 10%/);
+    expect(sentence).toMatch(/12–1 month momentum/);
+    expect(sentence).toMatch(/remain in the top 20%/);
+    expect(sentence).toMatch(/SMA200/);
+    expect(sentence).not.toMatch(/Nothing (opens|closes) a position/);
+    expect(draftWarnings(rankedDraft())).toEqual([]);
+    const stopped = {
+      ...rankedDraft(),
+      execution: { ...rankedDraft().execution, stop_loss_pct: 0.1 },
+    };
+    expect(draftWarnings(stopped).join(' ')).toMatch(/bought back/);
+
+    const withoutGate = {
+      ...rankedDraft(),
+      ranking: { ...ranking, feature: 'high_52_week' as const, require_uptrend: false },
+    };
+    expect(describeStrategy(withoutGate, catalog)).toMatch(/52-week high/);
+    expect(describeStrategy(withoutGate, catalog)).not.toMatch(/SMA200/);
+  });
+
+  it('preserves ranking when loading a template', () => {
+    const template = {
+      ...templates[0],
+      components: [],
+      ranking,
+      execution: rankedDraft().execution,
+    };
+
+    expect(templateToDraft(template, catalog).draft.ranking).toEqual(ranking);
+  });
+});
+
 describe('portfolio allocation in the draft', () => {
   const twoEntries = (execution: Partial<ExecutionConfig>, logic: CombineLogic = 'any') => ({
     ...emptyDraft('Test'),
@@ -189,7 +311,11 @@ describe('portfolio allocation in the draft', () => {
   it('reads the allocation as English, and says nothing for independent sizing', () => {
     expect(describeAllocation(DEFAULT_EXECUTION)).toBeNull();
     expect(
-      describeAllocation({ ...DEFAULT_EXECUTION, position_sizing: 'fixed_fraction', sizing_value: 0.1 }),
+      describeAllocation({
+        ...DEFAULT_EXECUTION,
+        position_sizing: 'fixed_fraction',
+        sizing_value: 0.1,
+      }),
     ).toBeNull();
 
     expect(describeAllocation({ ...DEFAULT_EXECUTION, position_sizing: 'equal_active' })).toBe(
@@ -211,7 +337,9 @@ describe('portfolio allocation in the draft', () => {
     expect(sentence).toMatch(
       /Shares 90% of the book across at most 5 active signals \(strongest first, ties by symbol\)/,
     );
-    expect(sentence).toMatch(/signal strength divided by trailing 20-bar volatility/);
+    expect(sentence).toMatch(
+      /signal strength \(the share of entry components that agree\) divided by trailing 20-bar volatility/,
+    );
     expect(sentence).toMatch(/at most 25% in any one name/);
     expect(sentence).toMatch(/ignoring signals scoring below 50%/);
     expect(sentence).toMatch(/on the first session of each month, skipping drifts under 2%/);
@@ -227,7 +355,11 @@ describe('portfolio allocation in the draft', () => {
       expect.stringMatching(/Target exposure only applies to portfolio allocation sizing/),
     ]);
     expect(
-      allocationBlockers({ ...DEFAULT_EXECUTION, rebalance_frequency: 'weekly', max_turnover: 1 })[0],
+      allocationBlockers({
+        ...DEFAULT_EXECUTION,
+        rebalance_frequency: 'weekly',
+        max_turnover: 1,
+      })[0],
     ).toMatch(/Rebalance and Max turnover only apply/);
     // Null is unset, under every mode.
     expect(allocationBlockers({ ...DEFAULT_EXECUTION, target_exposure: null })).toEqual([]);
@@ -274,11 +406,14 @@ describe('portfolio allocation in the draft', () => {
       execution: { ...DEFAULT_EXECUTION, position_sizing: 'signal_strength' as const },
     };
     expect(draftWarnings(single).join(' ')).toMatch(/exactly like equal active weight/);
-    expect(draftWarnings(twoEntries({ position_sizing: 'signal_strength' }, 'all')).join(' ')).toMatch(
-      /ALL must agree/,
-    );
+    expect(
+      draftWarnings(twoEntries({ position_sizing: 'signal_strength' }, 'all')).join(' '),
+    ).toMatch(/ALL must agree/);
     // A weighted threshold that needs every weight is ALL by another name.
-    const needsAll = { ...twoEntries({ position_sizing: 'signal_strength' }, 'weighted'), entry_threshold: 3 };
+    const needsAll = {
+      ...twoEntries({ position_sizing: 'signal_strength' }, 'weighted'),
+      entry_threshold: 3,
+    };
     expect(draftWarnings(needsAll).join(' ')).toMatch(/scores 100%/);
     const needsOne = { ...needsAll, entry_threshold: 1 };
     expect(draftWarnings(needsOne).join(' ')).not.toMatch(/scores 100%/);
@@ -289,10 +424,7 @@ describe('portfolio allocation in the draft', () => {
 
   it('never lets a hidden weight tilt the allocation score', () => {
     const legacy = draftToSpec(twoEntries({}), catalog);
-    expect(legacy.components.map((component) => component.weight)).toEqual([
-      undefined,
-      undefined,
-    ]);
+    expect(legacy.components.map((component) => component.weight)).toEqual([undefined, undefined]);
     expect(legacy.execution).toEqual(DEFAULT_EXECUTION);
 
     // The weight 2 is not on screen under ANY logic, so it is not sent.
@@ -331,7 +463,14 @@ describe('portfolio allocation in the draft', () => {
       max_turnover: 0.4,
     });
 
-    const old = { ...saved, execution: { ...DEFAULT_EXECUTION, position_sizing: 'fixed_fraction' as const, sizing_value: 0.1 } };
+    const old = {
+      ...saved,
+      execution: {
+        ...DEFAULT_EXECUTION,
+        position_sizing: 'fixed_fraction' as const,
+        sizing_value: 0.1,
+      },
+    };
     const draft = specToDraft(old, catalog);
     expect(draft.execution).toEqual(old.execution);
     expect(draftBlockers(draft)).toEqual([]);
@@ -517,6 +656,122 @@ describe('StrategyBuilder', () => {
     expect(screen.queryByRole('button', { name: /save as copy/i })).not.toBeInTheDocument();
   });
 
+  it('edits and submits every cross-sectional ranking control', async () => {
+    const ranking: RankingSpec = {
+      feature: 'momentum_12_1',
+      entry_quantile: 0.9,
+      exit_quantile: 0.8,
+      require_uptrend: false,
+    };
+    vi.mocked(apiClient.listStrategyTemplates).mockResolvedValue({
+      total: 1,
+      items: [
+        {
+          ...templates[0],
+          id: 'cross-sectional-momentum',
+          name: 'Cross-sectional momentum',
+          components: [],
+          ranking,
+          execution: {
+            ...DEFAULT_EXECUTION,
+            position_sizing: 'equal_active',
+            rebalance_frequency: 'monthly',
+          },
+        },
+      ],
+    });
+    vi.mocked(apiClient.createStrategyRun).mockRejectedValue(
+      new apiClient.ApiError(0, 'no backend'),
+    );
+    const person = await openBuilder();
+    await showList(person, 'Templates');
+    await screen.findByTestId('template-list');
+    await person.click(
+      screen.getByRole('button', { name: /load the cross-sectional momentum template/i }),
+    );
+
+    const section = screen.getByRole('region', { name: 'Cross-sectional ranking' });
+    expect(within(section).getByLabelText('Ranking feature')).toHaveValue('momentum_12_1');
+    expect(within(section).getByLabelText('Entry quantile')).toHaveValue(0.9);
+    expect(within(section).getByLabelText('Exit quantile')).toHaveValue(0.8);
+    expect(screen.queryByTestId('builder-no-components')).not.toBeInTheDocument();
+    expect(screen.getByTestId('strategy-summary')).toHaveTextContent(/top 10%.*top 20%/);
+
+    await person.selectOptions(within(section).getByLabelText('Ranking feature'), 'high_52_week');
+    await person.clear(within(section).getByLabelText('Entry quantile'));
+    await person.type(within(section).getByLabelText('Entry quantile'), '0.85');
+    await person.clear(within(section).getByLabelText('Exit quantile'));
+    await person.type(within(section).getByLabelText('Exit quantile'), '0.75');
+    await person.click(within(section).getByRole('checkbox', { name: 'Require SMA200 uptrend' }));
+
+    expect(screen.getByTestId('strategy-summary')).toHaveTextContent(/52-week high/);
+    expect(screen.getByTestId('strategy-summary')).toHaveTextContent(/SMA200/);
+    expect(screen.queryByTestId('strategy-blockers')).not.toBeInTheDocument();
+    await person.type(screen.getByLabelText(/add tickers/i), 'ZZTRND{Enter}');
+    await person.click(screen.getByRole('button', { name: /submit backtest/i }));
+
+    await waitFor(() => expect(apiClient.createStrategyRun).toHaveBeenCalledTimes(1));
+    const body = vi.mocked(apiClient.createStrategyRun).mock.calls[0][0];
+    expect(body.strategy?.components).toEqual([]);
+    expect(body.strategy?.ranking).toEqual({
+      feature: 'high_52_week',
+      entry_quantile: 0.85,
+      exit_quantile: 0.75,
+      require_uptrend: true,
+    });
+
+    // A ranking can be taken off again, leaving an ordinary empty draft.
+    await person.click(within(section).getByRole('button', { name: 'Remove ranking' }));
+    expect(screen.queryByRole('region', { name: 'Cross-sectional ranking' })).toBeNull();
+    expect(screen.getByTestId('builder-no-components')).toBeInTheDocument();
+  });
+
+  it('hides combine controls and describes percentile scores for a ranking', async () => {
+    vi.mocked(apiClient.listStrategyTemplates).mockResolvedValue({
+      total: 1,
+      items: [
+        {
+          ...templates[0],
+          id: 'cross-sectional-momentum',
+          name: 'Cross-sectional momentum',
+          components: [],
+          ranking: {
+            feature: 'momentum_12_1',
+            entry_quantile: 0.9,
+            exit_quantile: 0.8,
+            require_uptrend: false,
+          },
+          execution: {
+            ...DEFAULT_EXECUTION,
+            position_sizing: 'signal_strength',
+            rebalance_frequency: 'monthly',
+          },
+        },
+      ],
+    });
+    const person = await openBuilder();
+    await showList(person, 'Templates');
+    await screen.findByTestId('template-list');
+    await person.click(
+      screen.getByRole('button', { name: /load the cross-sectional momentum template/i }),
+    );
+
+    expect(screen.queryByLabelText(/entry logic/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/position sizing/i)).toHaveAccessibleDescription(
+      /cross-sectional percentile/,
+    );
+    expect(screen.getByLabelText(/min allocation score/i)).toHaveAccessibleDescription(
+      /cross-sectional percentile/,
+    );
+    await person.selectOptions(
+      screen.getByLabelText(/position sizing/i),
+      'signal_inverse_volatility',
+    );
+    expect(screen.getByTestId('strategy-summary')).toHaveTextContent(
+      /signal strength \(the cross-sectional percentile\)/,
+    );
+  });
+
   it('keeps a template honest against a registry that lacks its rules', async () => {
     vi.mocked(apiClient.listModels).mockResolvedValue({ total: 1, items: [rsiThreshold] });
     const person = await openBuilder();
@@ -573,6 +828,113 @@ describe('StrategyBuilder', () => {
     // Strings in the form, numbers on the wire — coerced through paramSpec.
     expect(spec.components[0].parameters).toEqual({ period: 14, oversold: 30 });
     expect(spec.entry_logic).toBe('all');
+  });
+
+  it('keeps edits made while a save is in flight', async () => {
+    let resolveSave: (strategy: apiClient.Strategy) => void;
+    vi.mocked(apiClient.createStrategy).mockReturnValue(
+      new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    const person = await openBuilder();
+    await person.click(addFrom('rsi-threshold', 'Entry'));
+    await person.clear(screen.getByLabelText('Name'));
+    await person.type(screen.getByLabelText('Name'), 'Submitted name');
+    await person.click(screen.getByRole('button', { name: /save strategy/i }));
+    await person.clear(screen.getByLabelText('Name'));
+    await person.type(screen.getByLabelText('Name'), 'Newer edit');
+    await person.selectOptions(screen.getByLabelText(/position sizing/i), 'fixed_notional');
+
+    resolveSave!({
+      ...vi.mocked(apiClient.createStrategy).mock.calls[0][0],
+      id: 'strategy-1',
+      owner_id: 'user-1',
+      created_at: '2026-09-20T00:00:00Z',
+      updated_at: '2026-09-20T00:00:00Z',
+    });
+    expect(await screen.findByTestId('draft-unsaved')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toHaveValue('Newer edit');
+    expect(screen.getByLabelText(/position sizing/i)).toHaveValue('fixed_notional');
+  });
+
+  it('attaches a saved copy to the editor, not its original', async () => {
+    let nextId = 1;
+    vi.mocked(apiClient.createStrategy).mockImplementation(async (spec) => ({
+      ...spec,
+      id: `strategy-${nextId++}`,
+      owner_id: 'user-1',
+      created_at: '2026-09-20T00:00:00Z',
+      updated_at: '2026-09-20T00:00:00Z',
+    }));
+    vi.mocked(apiClient.replaceStrategy).mockImplementation(async (id, spec) => ({
+      ...spec,
+      id,
+      owner_id: 'user-1',
+      created_at: '2026-09-20T00:00:00Z',
+      updated_at: '2026-09-20T00:00:00Z',
+    }));
+    const person = await openBuilder();
+    await person.click(addFrom('rsi-threshold', 'Entry'));
+    await person.click(screen.getByRole('button', { name: /save strategy/i }));
+    await screen.findByRole('button', { name: /save as copy/i });
+    await person.click(screen.getByRole('button', { name: /save as copy/i }));
+    await waitFor(() => expect(apiClient.createStrategy).toHaveBeenCalledTimes(2));
+
+    await person.click(screen.getByRole('button', { name: 'Save', exact: true }));
+
+    await waitFor(() => expect(apiClient.replaceStrategy).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(apiClient.replaceStrategy).mock.calls[0][0]).toBe('strategy-2');
+  });
+
+  it('does not attach a completed create to a different draft', async () => {
+    let resolveSave: (strategy: apiClient.Strategy) => void;
+    vi.mocked(apiClient.createStrategy).mockReturnValue(
+      new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    const person = await openBuilder();
+    await person.click(addFrom('rsi-threshold', 'Entry'));
+    await person.click(screen.getByRole('button', { name: /save strategy/i }));
+    await showList(person, 'Templates');
+    await screen.findByTestId('template-list');
+    await person.click(
+      screen.getByRole('button', { name: /load the rsi mean reversion template/i }),
+    );
+    await person.click(screen.getByRole('button', { name: /discard and continue/i }));
+
+    resolveSave!({
+      ...vi.mocked(apiClient.createStrategy).mock.calls[0][0],
+      id: 'strategy-1',
+      owner_id: 'user-1',
+      created_at: '2026-09-20T00:00:00Z',
+      updated_at: '2026-09-20T00:00:00Z',
+    });
+    expect(await screen.findByRole('button', { name: /save strategy/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('draft-saved')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save as copy/i })).not.toBeInTheDocument();
+  });
+
+  it('removes a saved protective-exit warning when the stop is removed', async () => {
+    vi.mocked(apiClient.createStrategy).mockImplementation(async (spec) => ({
+      ...spec,
+      id: 'strategy-1',
+      owner_id: 'user-1',
+      created_at: '2026-09-20T00:00:00Z',
+      updated_at: '2026-09-20T00:00:00Z',
+      warnings: ['The saved stop may exit a position.'],
+    }));
+    const person = await openBuilder();
+    await person.click(addFrom('rsi-threshold', 'Entry'));
+    await person.type(screen.getByLabelText(/stop loss/i), '10');
+    await person.click(screen.getByRole('button', { name: /save strategy/i }));
+    expect(await screen.findByTestId('strategy-warnings')).toHaveTextContent(
+      /The saved stop may exit/,
+    );
+
+    await person.clear(screen.getByLabelText(/stop loss/i));
+    expect(screen.queryByTestId('strategy-warnings')).not.toHaveTextContent(/The saved stop/);
   });
 
   it('will not run a strategy the engine would refuse, and says why beside Submit', async () => {

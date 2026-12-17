@@ -1308,6 +1308,28 @@ export interface components {
              */
             invert: boolean;
         };
+        RankingSpec: {
+            /**
+             * @default momentum_12_1
+             * @enum {string}
+             */
+            feature: "momentum_12_1" | "high_52_week";
+            /**
+             * @description Enter the ranks above this cross-sectional quantile.
+             * @default 0.9
+             */
+            entry_quantile: number;
+            /**
+             * @description Retain an existing holding above this lower rank quantile.
+             * @default 0.8
+             */
+            exit_quantile: number;
+            /**
+             * @description Require the current close to be above its 200-session SMA.
+             * @default false
+             */
+            require_uptrend: boolean;
+        };
         StrategyRequest: {
             name: string;
             /** @default  */
@@ -1336,6 +1358,8 @@ export interface components {
              */
             combine_window_days: number;
             execution?: components["schemas"]["ExecutionConfig"];
+            /** @description Set for a ranked strategy (no components); null for a component strategy. */
+            ranking?: components["schemas"]["RankingSpec"] | null;
         };
         Strategy: components["schemas"]["StrategyRequest"] & {
             id: string;
@@ -1351,9 +1375,9 @@ export interface components {
         };
         StrategyTemplate: components["schemas"]["StrategyRequest"] & {
             /** @enum {string} */
-            id: "rsi-mean-reversion" | "macd-trend-following" | "donchian-breakout" | "dual-confirmation" | "regime-trend" | "regime-reversion" | "macro-gated-trend" | "quality-momentum" | "test-candidate-systematic-1" | "test-candidate-systematic-2" | "test-candidate-systematic-3" | "test-candidate-systematic-4";
+            id: "rsi-mean-reversion" | "macd-trend-following" | "donchian-breakout" | "dual-confirmation" | "regime-trend" | "regime-reversion" | "macro-gated-trend" | "quality-momentum" | "test-candidate-systematic-1" | "test-candidate-systematic-2" | "test-candidate-systematic-3" | "test-candidate-systematic-4" | "cross-sectional-momentum";
             /**
-             * @description Which shelf the template belongs on: the generic starters, the presets replicating docs/AI_QUANT_BOOK_STRATEGY_PLAN.md, or the Robert Carver Systematic Trading research candidates. Presentation only; not part of the spec.
+             * @description Which shelf the template belongs on: the generic starters, the presets replicating docs/AI_QUANT_BOOK_STRATEGY_PLAN.md, or the systematic research candidates. Presentation only; not part of the spec.
              * @default starter
              * @enum {string}
              */

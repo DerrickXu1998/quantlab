@@ -128,6 +128,7 @@ export function templateToDraft(
     exit_threshold: template.exit_threshold ?? 1,
     combine_window_days: template.combine_window_days,
     execution: withExecutionDefaults(template.execution),
+    ranking: template.ranking ? { ...template.ranking } : null,
   };
 
   return { draft, missing };

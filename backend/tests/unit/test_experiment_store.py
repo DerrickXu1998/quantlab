@@ -220,6 +220,34 @@ def test_a_run_without_actions_reports_an_empty_list_not_null(store):
     assert store.get_run("clean")["corporate_actions"] == []
 
 
+def test_a_stale_worker_cannot_finish_fail_or_cancel_a_reclaimed_run(store):
+    result = _make_result("reclaimed")
+    store.enqueue_run({
+        "id": result.id,
+        "model_name": result.model_name,
+        "model_version": result.model_version,
+        "parameters": result.parameters,
+        "symbols": result.symbols,
+        "start_date": result.start_date,
+        "end_date": result.end_date,
+        "request": {},
+    })
+
+    store.claim_next_run("worker-a", -1)
+    store.recover_stale_runs(3)
+    store.claim_next_run("worker-b", 60)
+
+    assert not store.finish_run(result, worker="worker-a")
+    store.fail_run(result.id, "stale failure", "worker", worker="worker-a")
+    store.mark_cancelled(result.id, worker="worker-a")
+    assert store.get_run(result.id)["status"] == "running"
+    assert store.get_run_signals(result.id) == []
+
+    assert store.finish_run(result, worker="worker-b")
+    assert store.get_run(result.id)["status"] == "completed"
+    assert len(store.get_run_signals(result.id)) == 2
+
+
 # --- recorded replays -----------------------------------------------------------
 
 

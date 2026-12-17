@@ -2,6 +2,7 @@ import { SkeletonState } from '../components/ui/skeleton';
 import { BookMarked, ServerCrash } from 'lucide-react';
 import { useState } from 'react';
 import type { CatalogModel, StrategyRole } from '../api/types';
+import { rankingLine } from '../api/types';
 import { ConfirmDelete } from '../components/ConfirmDelete';
 import { Button } from '../components/ui/button';
 import { EmptyState } from '../components/ui/empty-state';
@@ -194,8 +195,14 @@ function SavedStrategies({
                 <StrategyStatusBadge status={statusOf(strategy.name, runNames)} />
               </span>
               <span className="block text-xs text-muted-foreground">
-                <span className="tabular-nums">{strategy.components.length}</span> components ·{' '}
-                {strategy.entry_logic} in / {strategy.exit_logic} out
+                {strategy.ranking ? (
+                  rankingLine(strategy.ranking)
+                ) : (
+                  <>
+                    <span className="tabular-nums">{strategy.components.length}</span> components ·{' '}
+                    {strategy.entry_logic} in / {strategy.exit_logic} out
+                  </>
+                )}
               </span>
             </button>
             <ConfirmDelete

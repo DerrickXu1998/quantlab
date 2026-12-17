@@ -183,6 +183,10 @@ class Manager:
         for info in await asyncio.to_thread(self.gateways.running):
             if not info.owner or info.owner in self.sessions:
                 continue
+            if self._active() >= self.max_gateways:
+                await asyncio.to_thread(self.gateways.remove, info.name)
+                log.warning("removed an adopted gateway above the capacity limit")
+                continue
             if info.status not in RUNNING:
                 output = await asyncio.to_thread(self.gateways.logs, info.name)
                 if login_rejected(output):

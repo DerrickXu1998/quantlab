@@ -347,13 +347,18 @@ class ExecutionSimulator:
         config: ExecutionConfig | None = None,
         corporate_actions: dict[str, list[CorporateAction]] | None = None,
         minute_source: MinuteSource | None = None,
+        *,
+        window_start: str | None = None,
     ) -> None:
         """``bars_by_symbol`` are raw, as traded. ``corporate_actions`` are the
         splits and dividends to apply; only those the config's
         ``price_adjustment`` covers are used, and none at all under ``none``.
         ``minute_source`` supplies a session's minute bars (also raw, so they
         sit on the same basis as every level the book holds); it is consulted
-        only under ``intraday_resolution="minute"``."""
+        only under ``intraday_resolution="minute"``. ``window_start``: where
+        the run's reported window opens, after any warm-up bars; its first
+        session rebalances as the run's first session would, so a window
+        opening mid-period is not left in cash until the next one."""
         if not symbols:
             raise ValueError("a run needs at least one symbol")
         self.symbols = list(symbols)
@@ -447,6 +452,8 @@ class ExecutionSimulator:
         self._rebalance_due = False
         #: weekly/monthly/daily: the period of the last session seen.
         self._last_period: Any = None
+        #: The window's first session not yet seen (None once it has been).
+        self._window_start = window_start
         #: Each symbol's latest bar index, for the causal volatility read.
         self._last_index: dict[str, int] = {}
 
@@ -1689,8 +1696,11 @@ class ExecutionSimulator:
                 rebalance = self._rebalance_due
             else:
                 period = self._period_key(date)
-                rebalance = period != self._last_period
+                opens = self._window_start is not None and date >= self._window_start
+                rebalance = period != self._last_period or opens
                 self._last_period = period
+                if opens:
+                    self._window_start = None
 
         # Mandatory exits: held, no longer allocated, nothing closing it yet.
         decided = {d.symbol for d in decisions_today}
@@ -1904,10 +1914,13 @@ def simulate(
     config: ExecutionConfig | None = None,
     corporate_actions: dict[str, list[CorporateAction]] | None = None,
     minute_source: MinuteSource | None = None,
+    *,
+    window_start: str | None = None,
 ) -> ExecutionResult:
     """Run a whole window and keep the result. The batch entry point."""
     simulator = ExecutionSimulator(
-        symbols, bars_by_symbol, config, corporate_actions, minute_source
+        symbols, bars_by_symbol, config, corporate_actions, minute_source,
+        window_start=window_start,
     )
     curve: list[EquityPoint] = []
     for day in simulator.iter_days(decisions):

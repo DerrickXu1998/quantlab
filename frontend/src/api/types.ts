@@ -151,6 +151,33 @@ export interface StrategyComponent {
   invert?: boolean;
 }
 
+export interface RankingSpec {
+  feature: 'momentum_12_1' | 'high_52_week';
+  entry_quantile: number;
+  exit_quantile: number;
+  require_uptrend: boolean;
+}
+
+export const RANKING_FEATURE_LABEL: Record<RankingSpec['feature'], string> = {
+  momentum_12_1: '12–1 month momentum',
+  high_52_week: 'proximity to the 52-week high',
+};
+
+/** A fraction as a percentage, to two decimals at most: 0.075 -> "7.5%". */
+export function percent(fraction: number): string {
+  const value = fraction * 100;
+  return `${Number.isInteger(value) ? value : Number(value.toFixed(2))}%`;
+}
+
+/** One line for a ranked strategy, where a component strategy lists its rules. */
+export function rankingLine(ranking: RankingSpec): string {
+  return (
+    `Top ${percent(1 - ranking.entry_quantile)} by ${RANKING_FEATURE_LABEL[ranking.feature]}, ` +
+    `held while in the top ${percent(1 - ranking.exit_quantile)}` +
+    (ranking.require_uptrend ? ', above SMA200' : '')
+  );
+}
+
 /** The body of a create/replace, and the inline `strategy` on a run request. */
 export interface StrategySpec {
   name: string;
@@ -162,6 +189,7 @@ export interface StrategySpec {
   exit_threshold?: number;
   combine_window_days: number;
   execution?: ExecutionConfig;
+  ranking?: RankingSpec | null;
 }
 
 /** A stored strategy: the spec plus the server's own columns. */
@@ -384,8 +412,7 @@ export const PRICE_ADJUSTMENT_EXPLAINERS: Record<PriceAdjustment, string> = {
     'Signals read prices back-adjusted for splits and dividends, as of the run’s end date. Trades fill at prices that actually traded: a split multiplies the shares held, and a dividend is paid to a long (charged to a short) in cash on its ex-date.',
   split:
     'Signals read split-adjusted prices and a split multiplies the shares held. Dividends are ignored, so returns are price-only and an ex-date shows up as a small real drop.',
-  none:
-    'Raw prices everywhere. A split reads as a crash — a 20-for-1 split looks like a 95% loss — and can trip stops and signals. Only for reproducing runs made before adjustment existed.',
+  none: 'Raw prices everywhere. A split reads as a crash — a 20-for-1 split looks like a 95% loss — and can trip stops and signals. Only for reproducing runs made before adjustment existed.',
 };
 
 export interface ExecutionConfig {
