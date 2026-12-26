@@ -8,6 +8,11 @@ Run it after an ingest::
 
     docker compose run --rm backend python -m quantlab.signals.materialize
 
+Rules read the same split- and dividend-adjusted bars a default backtest does
+(``execution.adjustments.signal_view``), anchored at the latest stored bar. A
+new split or dividend therefore restates earlier prices: rerun this after
+corporate actions are ingested, not only after bars are.
+
 Bars come from ClickHouse, signals land in Postgres. That split is on purpose:
 a signal row is small, relational, and worth a foreign key to the rule that
 produced it, which is exactly what ClickHouse cannot give.
@@ -19,7 +24,9 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Iterator
 
+from quantlab.execution import ExecutionConfig, adjustments
 from quantlab.signals.engine import compute_signals
 from quantlab.signals.registry import tradeable_rules
 from quantlab.storage import warehouse
@@ -71,6 +78,29 @@ def sync_rules(conn) -> dict[tuple[str, str, str], int]:
     return out
 
 
+def iter_signal_bars(
+    wh: warehouse.Warehouse, symbols: list[str] | None = None
+) -> Iterator[tuple[str, int, list]]:
+    """(symbol, instrument_id, adjusted bars) for every instrument with bars.
+
+    Adjusted one instrument at a time, so the whole catalogue is never held
+    twice; its corporate actions are read once, for all of them.
+    """
+    loaded = [row for row in warehouse.iter_symbol_bars(wh, symbols) if row[2]]
+    if not loaded:
+        return
+    start = min(bars[0].date for _, _, bars in loaded)
+    end = max(bars[-1].date for _, _, bars in loaded)
+    actions: dict[str, list[dict]] = {}
+    for row in warehouse.corporate_actions(wh, [symbol for symbol, _, _ in loaded], start, end):
+        actions.setdefault(row["symbol"], []).append(row)
+    # The mode a backtest uses unless told otherwise.
+    mode = ExecutionConfig().price_adjustment
+    for symbol, instrument_id, bars in loaded:
+        view, _ = adjustments.signal_view({symbol: bars}, actions.get(symbol), mode, end)
+        yield symbol, instrument_id, view[symbol]
+
+
 def materialize(
     wh: warehouse.Warehouse | None = None,
     symbols: list[str] | None = None,
@@ -89,10 +119,7 @@ def materialize(
     with wh.catalog() as conn:
         rule_ids = sync_rules(conn)
 
-        for symbol, instrument_id, bars in warehouse.iter_symbol_bars(wh, symbols):
-            if not bars:
-                continue
-
+        for symbol, instrument_id, bars in iter_signal_bars(wh, symbols):
             signals = compute_signals({symbol: bars})
 
             if replace:

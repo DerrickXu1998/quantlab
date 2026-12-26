@@ -420,6 +420,11 @@ happens right after the failed one.
 
 ### `allow_shorts`
 
+**Not supported at present.** Saving or running a strategy with this on is
+refused (`SHORTS_SUPPORTED` in `execution/config.py`): the book has no margin
+call and does not limit what short proceeds can fund. Runs already stored with
+shorts still open and replay. What follows describes the engine underneath.
+
 Mirrors the long path: a bearish entry opens a short, a bullish signal covers,
 stop and target percentages measure in the direction that hurts a short.
 
@@ -457,7 +462,7 @@ Three things follow:
    cannot supply it appear in `coverage.instruments_full_warmup` as a shortfall
    — check that number rather than assuming the run covered what you asked for.
 2. **Turning on an ATR stop lengthens the warm-up too.** The stop is set from
-   the ATR as at the entry bar, so a position opened on the window's first bar
+   the ATR as at the last bar closed before the entry, so a position opened on the window's first bar
    needs `atr_period` bars behind it or the stop would be undefined. Switching
    `atr_stop_multiple` on can therefore change how much history a run needs
    even though you touched nothing in the strategy.

@@ -115,6 +115,8 @@ class _Catalog:
             ]
         if "FROM signals" in sql:
             return [("breakout-20d", 580, dt.date(2026, 9, 1), "bearish")]
+        if "FROM corporate_actions" in sql:
+            return []
         if "FROM fundamentals" in sql:
             # Deliberately *not* filtered by filed_at: the point-in-time
             # guarantee has to hold in the resolution, not in this fake.
@@ -150,7 +152,7 @@ class _Bars:
                   CLOSES[instrument_id], 400)]
             )
         ids = parameters["ids"]
-        return _Result([(iid, CLOSES[iid]) for iid in ids])
+        return _Result([(iid, CLOSES[iid], dt.datetime(2024, 6, 28)) for iid in ids])
 
     def __enter__(self):
         return self

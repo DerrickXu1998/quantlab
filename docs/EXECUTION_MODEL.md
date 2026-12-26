@@ -285,6 +285,12 @@ portfolio-allocation modes size against each other, and
 | `fixed_notional` | `sizing_value`, flat, regardless of equity | Pooled |
 | `volatility_target` | scaled so the position's own realised volatility contributes about `sizing_value` annualised | Pooled |
 
+**As of when.** An order under any `next_*` timing is sized on equity and
+realised volatility at the close *before* its fill bar, and its ATR stop uses
+the ATR of that same bar. The fill bar's own close, high and low had not
+happened when the order was placed. Only the fill price itself comes from the
+fill bar. Under `signal_close` the fill is that bar's close, so the bar is read.
+
 Then capped by `max_position_pct * equity`, by `max_positions` open slots, and by
 available cash — `_available()` returning the sleeve's cash or the pool's
 depending on the mode.
@@ -447,7 +453,8 @@ volume capacity and order expiry (§4 above). A deferred order (`next_open` and
 the other `next_*` timings) and a capacity-limited remainder fill
 `min(remaining_qty, capacity)` of **the quantity decided at the signal**. They
 are not re-sized from the fill bar's equity or price. Legacy orders still
-re-size at fill time, as they always have. An allocation order would be sized
+divide by the fill price, but the money they spend is set from equity and
+volatility at the previous close (§4). An allocation order would be sized
 on information the decision bar did not have if it re-sized at fill time, and
 two orders from one rebalance would then stop adding up to the target.
 

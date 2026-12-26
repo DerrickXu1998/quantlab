@@ -194,10 +194,10 @@ def test_the_new_rules_are_all_served(client):
 
 def test_templates_are_public_and_complete(client):
     body = client.get("/api/v1/strategy-templates").json()
-    assert body["total"] == 12
+    assert body["total"] == 11
     ids = {item["id"] for item in body["items"]}
     assert {"regime-trend", "regime-reversion", "macro-gated-trend", "quality-momentum"} <= ids
-    assert {f"test-candidate-systematic-{number}" for number in range(1, 5)} <= ids
+    assert {f"test-candidate-systematic-{number}" for number in (1, 3, 4)} <= ids
     for item in body["items"]:
         assert item["components"], item["id"]
         assert item["execution"]["commission_bps"] > 0, "a starter must not teach free turnover"
@@ -826,3 +826,28 @@ def test_a_run_with_a_bad_parameter_names_its_path_once(client, token, window):
     detail = response.json()["detail"]
     assert detail.startswith("components[0].parameters.period:")
     assert detail.count("period") == 1
+
+
+def test_shorts_are_refused_on_save_and_on_run(client, token, window):
+    body = {
+        "name": "Long and short",
+        "components": [
+            {"rule_name": "rsi-threshold", "rule_version": "1.0.0", "role": "entry"}
+        ],
+        "execution": {"allow_shorts": True},
+    }
+
+    saved = client.post("/api/v1/strategies", json=body, headers=auth(token))
+    assert saved.status_code == 422
+    assert "short selling is not supported" in saved.json()["detail"]
+
+    ran = client.post(
+        "/api/v1/runs",
+        json={
+            "strategy": body, "symbols": ["ZZTRND"],
+            "start_date": window[0], "end_date": window[1],
+        },
+        headers=auth(token),
+    )
+    assert ran.status_code == 422, ran.text
+    assert "short selling is not supported" in ran.json()["detail"]

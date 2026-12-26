@@ -27,6 +27,7 @@ from quantlab import settings as user_settings_model
 from quantlab.api import schemas, security
 from quantlab.api.security import CurrentUser, owner_scope
 from quantlab.execution import adjustments
+from quantlab.execution.config import SHORTS_SUPPORTED, SHORTS_UNSUPPORTED_MESSAGE
 from quantlab.logging import get_logger
 from quantlab.replay import engine as replay_engine
 from quantlab.replay import recording as replay_recording
@@ -2005,9 +2006,12 @@ def _strategy_response(stored: dict) -> dict:
 
 def _parse_strategy(body: schemas.StrategyRequest) -> StrategySpec:
     try:
-        return StrategySpec.from_dict(body.model_dump())
+        spec = StrategySpec.from_dict(body.model_dump())
     except (StrategyValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if spec.execution.allow_shorts and not SHORTS_SUPPORTED:
+        raise HTTPException(status_code=422, detail=SHORTS_UNSUPPORTED_MESSAGE)
+    return spec
 
 
 @router.get(

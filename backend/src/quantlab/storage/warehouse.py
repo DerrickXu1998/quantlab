@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 # implementations of "unknown is not zero" is one that stops being maintained.
 import numpy as np
 
+from quantlab.execution.adjustments import is_share_split
 from quantlab.execution.bars import BarSeries
 from quantlab.execution.minutes import MinuteBar
 from quantlab.signals import fundamental as fundamental_rules
@@ -892,12 +893,10 @@ def ingest_run_ids(
 def corporate_actions(wh: Warehouse, symbols: list[str], start: str, end: str) -> list[dict]:
     """Splits and dividends inside the window, for the selected instruments.
 
-    Reported, never applied. Stored bars are unadjusted and the vendor's
-    adjusted close is explicitly not authoritative, so a split inside a run's
-    window makes the series jump in a way that is an artefact rather than a
-    market move. Making it visible is what keeps a distorted result
-    recognisable; rebuilding a point-in-time adjustment factor is its own
-    feature.
+    Stored bars are unadjusted and the vendor's adjusted close is explicitly
+    not authoritative, so nothing is applied here: readers adjust through
+    ``execution.adjustments`` (the runner and ``signals.materialize`` both
+    via ``signal_view``).
     """
     ids = _instrument_ids(wh, symbols)
     if not ids:
@@ -1013,7 +1012,18 @@ def load_facts_for(
                 "run_id": run_id,
             }
         )
-    return {symbol: facts.build_series(items) for symbol, items in grouped.items()}
+    # A share count is only comparable with a price in the same share terms, so
+    # it travels with the splits that may have happened since it was filed.
+    splits: dict[str, list[tuple[str, float]]] = {}
+    if grouped and "shares_outstanding" in concepts:
+        for action in corporate_actions(wh, list(grouped), "1900-01-01", end):
+            ratio = action["split_ratio"]
+            if action["action_type"] == "split" and ratio and is_share_split(ratio):
+                splits.setdefault(action["symbol"], []).append((action["ex_date"], ratio))
+    return {
+        symbol: facts.build_series(items, tuple(splits.get(symbol, ())))
+        for symbol, items in grouped.items()
+    }
 
 
 def fundamentals_start(
@@ -1830,7 +1840,7 @@ SCREEN_CHUNK = 150
 def _screen_values(
     metrics: Sequence[str],
     series: facts.FactSeries | None,
-    close: float | None,
+    last: tuple[str, float] | None,
     as_of: str,
     max_stale_days: int,
 ) -> dict[str, float | None]:
@@ -1849,13 +1859,15 @@ def _screen_values(
         return fundamental_rules._value(series, concept, as_of, max_stale_days)
 
     cap: float | None = None
-    if series is not None and close is not None:
-        # A one-bar list because `_market_cap` reads only `bars[i].close`.
+    if series is not None and last is not None:
+        # A one-bar list because `_market_cap` reads only `bars[i]`: its close,
+        # and its own date, which decides the splits that close has been through.
         # Calling it rather than multiplying here is the point: the screen's
         # market cap is the rule's market cap, its guard against a
         # non-positive share count included.
+        traded_on, close = last
         cap = fundamental_rules._market_cap(
-            [Bar(as_of, close, close, close, close, 0)], 0, series, as_of, max_stale_days
+            [Bar(traded_on, close, close, close, close, 0)], 0, series, as_of, max_stale_days
         )
 
     computed: dict[str, float | None] = {
@@ -1878,8 +1890,8 @@ def _screen_values(
 
 def _last_closes(
     wh: Warehouse, symbols: list[str], as_of: str, frequency: str = "1d"
-) -> dict[str, float]:
-    """The close each name last traded at on or before ``as_of``.
+) -> dict[str, tuple[str, float]]:
+    """The (date, close) each name last traded at on or before ``as_of``.
 
     Bounded by the as-of date for the same reason the facts are: a screen whose
     accounts are point-in-time and whose prices are current is a look-ahead in
@@ -1893,7 +1905,7 @@ def _last_closes(
         rows = _rows_by_id_chunks(
             client,
             f"""
-            SELECT instrument_id, argMax(close, ts)
+            SELECT instrument_id, argMax(close, ts), max(ts)
               FROM {BARS_VIEW}
              WHERE instrument_id IN %(ids)s
                AND frequency = %(frequency)s
@@ -1903,7 +1915,7 @@ def _last_closes(
             by_id,
             {"frequency": frequency, "as_of": f"{as_of} 23:59:59"},
         )
-    return {by_id[int(iid)]: float(close) for iid, close in rows}
+    return {by_id[int(iid)]: (ts.date().isoformat(), float(close)) for iid, close, ts in rows}
 
 
 def screen(

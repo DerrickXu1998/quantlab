@@ -19,7 +19,7 @@ expensive lesson to unlearn.
 
 from __future__ import annotations
 
-from quantlab.execution.config import ExecutionConfig
+from quantlab.execution.config import SHORTS_SUPPORTED, ExecutionConfig
 from quantlab.strategy.spec import StrategyComponent, StrategySpec
 
 #: 5 bps commission and 2 bps slippage: a plausible retail-to-institutional
@@ -499,10 +499,12 @@ def template(template_id: str) -> StrategySpec:
 
 
 def catalogue() -> list[dict]:
-    """Every template, as the API serves it."""
+    """Every template a user can run, as the API serves it."""
     out = []
     for template_id in TEMPLATE_IDS:
         spec = template(template_id)
+        if spec.execution.allow_shorts and not SHORTS_SUPPORTED:
+            continue  # offering a preset that every run refuses helps nobody
         if template_id in BOOK_TEMPLATE_IDS:
             collection = "ai-quant-book"
         elif template_id in SYSTEMATIC_TRADING_TEMPLATE_IDS:

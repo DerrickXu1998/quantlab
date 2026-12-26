@@ -73,8 +73,8 @@ describe('borrow cost', () => {
     expect(screen.queryByTestId('run-costs-borrow')).toBeNull();
   });
 
-  function Harness() {
-    const [value, setValue] = useState<ExecutionConfig>(DEFAULT_EXECUTION);
+  function Harness({ initial = DEFAULT_EXECUTION }: { initial?: ExecutionConfig }) {
+    const [value, setValue] = useState<ExecutionConfig>(initial);
     return (
       <>
         <ExecutionForm value={value} onChange={setValue} />
@@ -83,12 +83,14 @@ describe('borrow cost', () => {
     );
   }
 
-  it('is only asked for once shorts are allowed, and lands in the config', async () => {
+  it('is only asked for on a strategy that has shorts on, and lands in the config', async () => {
     const user = userEvent.setup();
-    render(<Harness />);
+    const { unmount } = render(<Harness />);
     expect(screen.queryByLabelText(/short borrow/i)).toBeNull();
+    unmount();
 
-    await user.click(screen.getByLabelText(/allow shorts/i));
+    render(<Harness initial={{ ...DEFAULT_EXECUTION, allow_shorts: true }} />);
+
     const field = screen.getByLabelText(/short borrow/i);
     await user.clear(field);
     await user.type(field, '50');
