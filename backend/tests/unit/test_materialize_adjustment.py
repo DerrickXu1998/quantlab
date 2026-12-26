@@ -148,3 +148,29 @@ def test_stored_signals_read_the_bars_a_default_backtest_reads(split_warehouse):
 def test_nothing_to_load_reads_no_actions(monkeypatch):
     monkeypatch.setattr(mat.warehouse, "iter_symbol_bars", lambda wh, symbols=None: iter([]))
     assert list(mat.iter_signal_bars(_Warehouse())) == []
+
+
+def test_instruments_are_loaded_a_batch_at_a_time(monkeypatch):
+    """The job shares the API's memory limit: it must not hold the catalogue."""
+    batch = mat.ACTION_BATCH
+    bars = _bars()
+    loaded, asked = [], []
+
+    def stream(wh, symbols=None):
+        for i in range(2 * batch + 1):
+            loaded.append(i)
+            yield f"S{i:03d}.US", i, bars
+
+    def actions(wh, symbols, start, end):
+        asked.append(len(symbols))
+        return []
+
+    monkeypatch.setattr(mat.warehouse, "iter_symbol_bars", stream)
+    monkeypatch.setattr(mat.warehouse, "corporate_actions", actions)
+
+    rows = mat.iter_signal_bars(_Warehouse())
+    next(rows)
+    assert len(loaded) == batch
+
+    assert len(list(rows)) == 2 * batch
+    assert asked == [batch, batch, 1]

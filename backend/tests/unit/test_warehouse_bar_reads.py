@@ -324,3 +324,13 @@ def test_catalogue_materialisation_reads_in_batches_too():
     assert len(yielded) == 60
     by_symbol = {symbol: bars for symbol, _, bars in yielded}
     assert [bar.close for bar in by_symbol["S001.US"]] == [11.0, 12.0]
+
+
+def test_catalogue_materialisation_reads_a_batch_only_when_it_is_reached():
+    wh, _ = _universe(60)
+    wh._catalog = _FakeCatalog([(i, s) for s, i in wh._catalog._rows])
+
+    rows = warehouse.iter_symbol_bars(wh)
+    next(rows)
+
+    assert len(wh.client.queries) == 1
