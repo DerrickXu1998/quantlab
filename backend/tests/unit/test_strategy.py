@@ -465,7 +465,8 @@ def test_every_template_validates_and_actually_trades(template_id, series):
 
 
 def test_systematic_candidates_have_stable_identities_and_carver_risk_controls():
-    expected = {f"test-candidate-systematic-{number}" for number in range(1, 5)}
+    # 2 is long/short: built, but not offered while shorts are unsupported.
+    expected = {f"test-candidate-systematic-{number}" for number in (1, 3, 4)}
     served = {item["id"]: item for item in catalogue() if item["id"].startswith("test-candidate")}
     assert set(served) == expected
     assert all(item["name"] == template_id for template_id, item in served.items())
@@ -549,9 +550,10 @@ def test_every_template_charges_realistic_costs():
         assert execution.slippage_bps > 0
 
 
-def test_the_catalogue_serialises_every_template():
+def test_the_catalogue_serialises_every_long_only_template():
     served = catalogue()
-    assert {item["id"] for item in served} == set(TEMPLATE_IDS)
+    assert set(TEMPLATE_IDS) - {item["id"] for item in served} == {"test-candidate-systematic-2"}
+    assert not any(item["execution"]["allow_shorts"] for item in served)
     assert all(item["components"] for item in served)
 
 

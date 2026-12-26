@@ -35,6 +35,7 @@ import numpy as np
 
 from quantlab.execution import ExecutionConfig, adjustments, minutes, simulate
 from quantlab.execution.bars import BARS_PER_SESSION, is_intraday
+from quantlab.execution.config import SHORTS_SUPPORTED, SHORTS_UNSUPPORTED_MESSAGE
 from quantlab.logging import get_logger
 from quantlab.research import errors
 from quantlab.signals.registry import get_rule
@@ -447,6 +448,10 @@ def prepare_run(
         parameters=overrides,
         execution=execution,
     )
+    if spec.execution.allow_shorts and not SHORTS_SUPPORTED:
+        raise errors.ParameterValidationError(
+            "allow_shorts", SHORTS_UNSUPPORTED_MESSAGE, qualified=True
+        )
 
     start = _parse(start_date, "start_date")
     end = _parse(end_date, "end_date")
@@ -652,8 +657,7 @@ def _execute(
     # handed the actions as events (execution.adjustments).
     mode = spec.execution.price_adjustment
     all_actions = backend.corporate_actions(requested_symbols, warmup_start, end_date)
-    actions = adjustments.by_symbol(all_actions, mode, end=end_date)
-    signal_bars = adjustments.adjust_all(bars_by_symbol, actions)
+    signal_bars, actions = adjustments.signal_view(bars_by_symbol, all_actions, mode, end_date)
 
     decisions, composition = compose(
         spec,

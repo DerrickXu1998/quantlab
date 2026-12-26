@@ -412,6 +412,8 @@ class ExecutionSimulator:
 
         self._positions: dict[str, _Position] = {}
         self._last_price: dict[str, float] = {}
+        #: Equity at the previous step's close: what a deferred order is sized on.
+        self._prior_equity = 0.0
         self._last_exit_index: dict[str, int] = {}
         self._pending: list[_PendingOrder] = []
 
@@ -625,14 +627,26 @@ class ExecutionSimulator:
 
     # -- sizing ------------------------------------------------------------
 
-    def _size(self, symbol: str, price: float, index: int) -> float:
-        """Quantity to open, or 0.0 when the config leaves no room for one."""
+    def _known_index(self, index: int) -> int:
+        """The last bar whose close was known when an order fills on ``index``.
+
+        A deferred order was placed before its fill bar began, so that bar's
+        close, high and low are still in the future. ``signal_close`` fills at
+        the close itself and may read it.
+        """
+        return index - 1 if self.config.fill_timing in DEFERRED_FILL_TIMING else index
+
+    def _size(self, symbol: str, price: float, index: int, equity: float) -> float:
+        """Quantity to open, or 0.0 when the config leaves no room for one.
+
+        ``index`` and ``equity`` are as of the moment the order was decided,
+        never later: volatility is read at that bar.
+        """
         config = self.config
         available = self._available(symbol)
         if available <= 0 or price <= 0:
             return 0.0
 
-        equity = self.equity()
         if config.position_sizing == "equal_weight":
             notional = available
         elif config.position_sizing == "fixed_fraction":
@@ -641,7 +655,11 @@ class ExecutionSimulator:
             notional = float(config.sizing_value or 0.0)
         else:
             volatility = self._vol.get(symbol)
-            if volatility is None or index >= len(volatility) or np.isnan(volatility[index]):
+            if (
+                volatility is None
+                or not 0 <= index < len(volatility)
+                or np.isnan(volatility[index])
+            ):
                 return 0.0
             realised = float(volatility[index])
             # A name that has not moved at all would size to infinity.
@@ -728,7 +746,7 @@ class ExecutionSimulator:
         action = "buy" if side == "long" else "short"
         fill_price = self._slipped(price, action)
         if qty is None:
-            target_qty = self._size(symbol, fill_price, index)
+            target_qty = self._size(symbol, fill_price, index, self.equity())
             requested_qty = target_qty
         else:
             if position is not None and position.side != side:
@@ -821,11 +839,13 @@ class ExecutionSimulator:
             )
         if config.atr_stop_multiple is not None:
             series = self._atr.get(symbol)
-            if series is not None and index < len(series) and not np.isnan(series[index]):
-                # The ATR is in adjusted terms; the stop sits on raw prices.
+            known = self._known_index(index)
+            if series is not None and 0 <= known < len(series) and not np.isnan(series[known]):
+                # The ATR is in adjusted terms; the stop sits on the fill
+                # bar's raw prices, so it is that bar's factor that converts.
                 factor = self._price_factor.get(symbol)
                 scale = factor[index] if factor is not None and index < len(factor) else 1.0
-                offset = config.atr_stop_multiple * float(series[index]) / scale
+                offset = config.atr_stop_multiple * float(series[known]) / scale
                 stops.append(
                     entry_price - offset if side == "long" else entry_price + offset
                 )
@@ -1180,6 +1200,8 @@ class ExecutionSimulator:
         indices: dict[str, int],
     ) -> DayState:
         """One step -- a date, or an intraday bar's key -- given its bars."""
+        # Taken before today's closes, splits and dividends touch the book.
+        self._prior_equity = self.equity()
         closes = {symbol: float(bar.close) for symbol, bar in bars_today.items()}
         for symbol, close in closes.items():
             self._last_price[symbol] = close
@@ -1383,7 +1405,9 @@ class ExecutionSimulator:
                     fill_price = self._slipped(
                         price, "buy" if side == "long" else "short"
                     )
-                    order.remaining_qty = self._size(order.symbol, fill_price, index)
+                    order.remaining_qty = self._size(
+                        order.symbol, fill_price, self._known_index(index), self._prior_equity
+                    )
                     order.frozen_qty = True
                 fill = self._open(
                     date, order.symbol, side, price, index, at_open=order.at_open,
@@ -1477,7 +1501,7 @@ class ExecutionSimulator:
         else:
             side = "long" if decision.direction == "bullish" else "short"
             fill_price = self._slipped(price, "buy" if side == "long" else "short")
-            target_qty = self._size(symbol, fill_price, index)
+            target_qty = self._size(symbol, fill_price, index, self.equity())
         order = _PendingOrder(
             symbol=symbol, kind=action, direction=decision.direction, signal_date=date,
             remaining_qty=target_qty, created_index=index,

@@ -262,7 +262,8 @@ class _IdAwareClient(_FakeClient):
         if "min(ts)" in sql:
             return _Result([(i, self._rows_by_id[i]["bars"][0][1]) for i in ids])
         if "argMax(close" in sql:
-            return _Result([(i, self._rows_by_id[i]["bars"][-1][5]) for i in ids])
+            last = {i: self._rows_by_id[i]["bars"][-1] for i in ids}
+            return _Result([(i, bar[5], bar[1]) for i, bar in last.items()])
         return _Result([row for i in ids for row in self._rows_by_id[i]["bars"]])
 
 
@@ -307,7 +308,7 @@ def test_per_instrument_aggregates_merge_across_batches():
     runs = warehouse.ingest_run_ids(wh, symbols, "2024-03-01", "2024-03-31")
 
     assert len(first) == 60 and first["S060.US"] == "2024-03-01"
-    assert len(last) == 60 and last["S060.US"] == 602.0
+    assert len(last) == 60 and last["S060.US"] == ("2024-03-02", 602.0)
     # Distinct per batch, deduplicated and ordered across batches.
     assert runs == [7, 8, 9]
 

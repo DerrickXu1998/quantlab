@@ -352,6 +352,24 @@ class FactSeries:
     #: cannot drift from the data it explains, and so reading facts stays one
     #: query per run.
     run_ids: tuple[int, ...] = ()
+    #: (ex_date, ratio) of every split that changed the share count, oldest
+    #: first. Filings are never restated here; :meth:`share_ratio` is how a
+    #: reader brings a filed share count up to a later price's terms.
+    splits: tuple[tuple[str, float], ...] = ()
+
+    def share_ratio(self, filed_at: str, on: str) -> float:
+        """Shares on ``on`` per share counted in a filing of ``filed_at``.
+
+        A filing states its count in the share terms of its own day (accounts
+        issued after a split restate for it), so only splits after it apply.
+        A split takes effect at the open of its ex-date, so ``on``'s own date
+        counts even for an intraday bar.
+        """
+        ratio = 1.0
+        for ex_date, split in self.splits:
+            if filed_at < ex_date <= on[:10]:
+                ratio *= split
+        return ratio
 
     def __bool__(self) -> bool:
         return bool(self.steps)
@@ -452,7 +470,9 @@ class FactSeries:
 EMPTY = FactSeries()
 
 
-def build_series(rows: list[dict[str, Any]]) -> FactSeries:
+def build_series(
+    rows: list[dict[str, Any]], splits: tuple[tuple[str, float], ...] = ()
+) -> FactSeries:
     """Turn one instrument's raw fundamentals rows into a :class:`FactSeries`.
 
     Pure, so the point-in-time rule is testable from fixtures with no database
@@ -529,7 +549,9 @@ def build_series(rows: list[dict[str, Any]]) -> FactSeries:
         if out:
             steps[key] = out
 
-    return FactSeries(steps=steps, versions=versions, run_ids=tuple(sorted(run_ids)))
+    return FactSeries(
+        steps=steps, versions=versions, run_ids=tuple(sorted(run_ids)), splits=tuple(splits)
+    )
 
 
 def _chain_of(per_day: dict[str, Fact]) -> Chain:

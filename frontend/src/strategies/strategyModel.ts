@@ -241,6 +241,9 @@ export function draftBlockers(draft: Draft): string[] {
     blockers.push('Add at least one rule — start with an entry signal from the catalogue.');
     return blockers;
   }
+  if (draft.execution.allow_shorts) {
+    blockers.push('Short selling is not supported yet — turn off Allow shorts.');
+  }
   if (entries.length === 0) {
     blockers.push(
       draft.components.every((component) => component.role === 'filter')

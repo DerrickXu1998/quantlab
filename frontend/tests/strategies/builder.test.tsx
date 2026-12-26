@@ -175,6 +175,15 @@ describe('the plain-English summary', () => {
   });
 });
 
+describe('short selling in the draft', () => {
+  it('blocks a strategy saved with shorts on until they are turned off', () => {
+    const draft = { ...emptyDraft('Short'), components: [componentFor(rsiThreshold, 'entry')] };
+    expect(draftBlockers(draft)).toEqual([]);
+    const short = { ...draft, execution: { ...draft.execution, allow_shorts: true } };
+    expect(draftBlockers(short).join(' ')).toMatch(/short selling is not supported/i);
+  });
+});
+
 describe('portfolio allocation in the draft', () => {
   const twoEntries = (execution: Partial<ExecutionConfig>, logic: CombineLogic = 'any') => ({
     ...emptyDraft('Test'),

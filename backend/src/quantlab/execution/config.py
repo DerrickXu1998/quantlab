@@ -143,6 +143,17 @@ class AllocationSettings:
     max_turnover: float | None
 
 
+#: Whether a new strategy or run may open shorts. Off: the book has no margin
+#: call and no limit on what short proceeds can fund, so a short book can lose
+#: more than it holds. Checked where work is submitted and not in ``validate``,
+#: so runs already stored with shorts still load and replay.
+SHORTS_SUPPORTED = False
+
+SHORTS_UNSUPPORTED_MESSAGE = (
+    "short selling is not supported yet: turn off allow_shorts to save or run this strategy"
+)
+
+
 @dataclass(frozen=True)
 class ExecutionConfig:
     """How signals become fills. Every field is user-settable."""

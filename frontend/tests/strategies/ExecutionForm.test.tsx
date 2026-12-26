@@ -72,12 +72,7 @@ describe('ExecutionForm', () => {
   it('covers §4 in four named groups rather than one wall of inputs', () => {
     render(<Harness />);
 
-    for (const group of [
-      /capital & sizing/i,
-      /entry & exit timing/i,
-      /risk controls/i,
-      /costs/i,
-    ]) {
+    for (const group of [/capital & sizing/i, /entry & exit timing/i, /risk controls/i, /costs/i]) {
       expect(screen.getByRole('group', { name: group })).toBeInTheDocument();
     }
   });
@@ -196,17 +191,20 @@ describe('ExecutionForm', () => {
 
     const timing = screen.getByLabelText(/fill timing/i);
     expect(timing).toHaveValue('next_open');
-    expect(document.getElementById(timing.getAttribute('aria-describedby') as string))
-      .toHaveTextContent(/first price you could genuinely have traded/i);
+    expect(
+      document.getElementById(timing.getAttribute('aria-describedby') as string),
+    ).toHaveTextContent(/first price you could genuinely have traded/i);
 
     await person.selectOptions(timing, 'signal_close');
-    expect(document.getElementById(timing.getAttribute('aria-describedby') as string))
-      .toHaveTextContent(/optimistic/i);
+    expect(
+      document.getElementById(timing.getAttribute('aria-describedby') as string),
+    ).toHaveTextContent(/optimistic/i);
 
     await person.selectOptions(timing, 'next_open');
 
-    expect(document.getElementById(timing.getAttribute('aria-describedby') as string))
-      .toHaveTextContent(/first price you could genuinely have traded/i);
+    expect(
+      document.getElementById(timing.getAttribute('aria-describedby') as string),
+    ).toHaveTextContent(/first price you could genuinely have traded/i);
     expect(config().fill_timing).toBe('next_open');
   });
 
@@ -260,19 +258,22 @@ describe('ExecutionForm', () => {
     expect(config().max_volume_participation).toBeNull();
   });
 
-  it('exposes allow shorts as a real checkbox with its consequence spelled out', async () => {
+  it('offers allow shorts only to turn it off on a strategy that has it on', async () => {
     const person = userEvent.setup();
-    render(<Harness />);
+    const { unmount } = render(<Harness />);
+    expect(screen.queryByLabelText(/allow shorts/i)).toBeNull();
+    unmount();
 
+    render(<Harness initial={{ ...DEFAULT_EXECUTION, allow_shorts: true }} />);
     const shorts = screen.getByLabelText(/allow shorts/i);
-    expect(shorts).not.toBeChecked();
+    expect(
+      document.getElementById(shorts.getAttribute('aria-describedby') as string),
+    ).toHaveTextContent(/not supported yet/i);
 
     await person.click(shorts);
 
-    expect(config().allow_shorts).toBe(true);
-    expect(
-      document.getElementById(shorts.getAttribute('aria-describedby') as string),
-    ).toHaveTextContent(/bearish entry opens a short/i);
+    expect(config().allow_shorts).toBe(false);
+    expect(screen.queryByLabelText(/allow shorts/i)).toBeNull();
   });
 });
 

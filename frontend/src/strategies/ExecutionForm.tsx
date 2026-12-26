@@ -465,24 +465,27 @@ export function ExecutionForm({ value, onChange }: ExecutionFormProps) {
           )}
         </Field>
 
-        <Field
-          label="Allow shorts"
-          term="allow_shorts"
-          explainer="When on, a bearish entry opens a short and a bullish signal covers it. When off, bearish entries are simply ignored."
-        >
-          {({ id, describedBy }) => (
-            <label htmlFor={id} className="flex h-11 w-11 items-center lg:h-9 lg:w-auto">
-              <input
-                id={id}
-                type="checkbox"
-                aria-describedby={describedBy}
-                checked={value.allow_shorts}
-                onChange={(event) => patch({ allow_shorts: event.target.checked })}
-                className="h-4 w-4 rounded-sm border-input accent-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              />
-            </label>
-          )}
-        </Field>
+        {/* Only on a strategy saved with shorts on, so it can be turned off. */}
+        {value.allow_shorts ? (
+          <Field
+            label="Allow shorts"
+            term="allow_shorts"
+            explainer="Short selling is not supported yet, so this strategy cannot be saved or run until this is off. With it off, bearish entries are ignored."
+          >
+            {({ id, describedBy }) => (
+              <label htmlFor={id} className="flex h-11 w-11 items-center lg:h-9 lg:w-auto">
+                <input
+                  id={id}
+                  type="checkbox"
+                  aria-describedby={describedBy}
+                  checked={value.allow_shorts}
+                  onChange={(event) => patch({ allow_shorts: event.target.checked })}
+                  className="h-4 w-4 rounded-sm border-input accent-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                />
+              </label>
+            )}
+          </Field>
+        ) : null}
       </Section>
 
       <Section

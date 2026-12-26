@@ -25,6 +25,7 @@ Pure computation: no I/O, no wall clock (Constitution VI).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -231,3 +232,36 @@ def adjust_all(
         symbol: adjust(bars, actions_by_symbol.get(symbol, []))
         for symbol, bars in bars_by_symbol.items()
     }
+
+
+def is_share_split(ratio: float) -> bool:
+    """Whether a recorded split changed the share count, not only the price.
+
+    The vendor records spin-offs as splits too, with a ratio taken from prices
+    (Kyndryl's is ~1.046): the parent's share count did not move. Real splits
+    and stock dividends are ratios of small whole numbers -- 20, 3:2, 1:8,
+    21:20 -- and price-derived ones are not, which is the only thing in the row
+    that tells them apart.
+    """
+    if ratio <= 0 or ratio == 1.0:
+        return False
+    # Whichever way round it is written, the larger side over the smaller.
+    size = max(ratio, 1.0 / ratio)
+    nearest = float(Fraction(size).limit_denominator(20))
+    return abs(nearest - size) <= 1e-4 * size
+
+
+def signal_view(
+    bars_by_symbol: dict[str, list[Any]],
+    action_rows: list[dict] | None,
+    mode: str,
+    end: str,
+) -> tuple[dict[str, list[Any]], dict[str, list[CorporateAction]]]:
+    """The bars signals are computed on, and the actions that shaped them.
+
+    The one route from stored bars to signal bars, shared by the backtest
+    runner and by ``signals.materialize``, so a stored signal and a backtested
+    one cannot disagree about whether a split was a crash.
+    """
+    actions = by_symbol(action_rows, mode, end=end)
+    return adjust_all(bars_by_symbol, actions), actions

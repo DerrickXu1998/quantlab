@@ -105,12 +105,17 @@ def _gate_events(bars, open_on: list[bool], trigger: list[dict[str, Any]]):
 
 
 def _market_cap(bars, i: int, facts, on: str, max_stale_days: int) -> float | None:
-    shares = _value(facts, "shares_outstanding", on, max_stale_days)
-    if shares is None or shares <= 0:
+    if facts is None:
         return None
-    # The traded price, not a back-adjusted one: `shares_outstanding` is in the
-    # share count of its filing, before any later split.
-    return raw_close(bars[i]) * shares
+    filed = facts.value("shares_outstanding", on, max_stale_days=max_stale_days)
+    if filed is None or filed.value <= 0:
+        return None
+    # The traded price, not a back-adjusted one, times the shares in issue on
+    # that price's own date: the filed count, carried through any split since.
+    # Without that, a 20:1 split reads as a P/E twenty times cheaper until the
+    # next filing.
+    bar = bars[i]
+    return raw_close(bar) * filed.value * facts.share_ratio(filed.filed_at, bar.date)
 
 
 # ---------------------------------------------------------------------------
