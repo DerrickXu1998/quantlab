@@ -511,6 +511,9 @@ def iter_symbol_bars(
     One bar-store query per BAR_QUERY_CHUNK instruments -- the load_bars_for
     pattern -- rather than one per instrument (several hundred round trips over
     the full catalog) or one for all of them (past the per-query memory cap).
+
+    Each batch is read only when the caller reaches it, and is not kept here
+    afterwards: the job runs beside the API, inside its memory limit.
     """
     query = "SELECT instrument_id, symbol FROM instruments"
     params: list[Any] = []
@@ -522,9 +525,16 @@ def iter_symbol_bars(
     with wh.catalog() as conn:
         instruments = conn.execute(query, params).fetchall()
 
-    if not instruments:
-        return
+    for start in range(0, len(instruments), BAR_QUERY_CHUNK):
+        batch = instruments[start : start + BAR_QUERY_CHUNK]
+        grouped = _daily_bars_by_id(wh, [int(iid) for iid, _ in batch], frequency)
+        for instrument_id, symbol in batch:
+            # Every catalogued instrument is yielded, with an empty list when it
+            # has no bars -- the materialiser depends on seeing it either way.
+            yield symbol, int(instrument_id), grouped.pop(int(instrument_id), [])
 
+
+def _daily_bars_by_id(wh: Warehouse, ids: list[int], frequency: str) -> dict[int, list[Bar]]:
     with wh.bars() as client:
         rows = _rows_by_id_chunks(
             client,
@@ -534,7 +544,7 @@ def iter_symbol_bars(
              WHERE instrument_id IN %(ids)s AND frequency = %(frequency)s
              ORDER BY instrument_id, ts ASC
             """,
-            (int(instrument_id) for instrument_id, _ in instruments),
+            ids,
             {"frequency": frequency},
         )
 
@@ -550,11 +560,7 @@ def iter_symbol_bars(
                 volume=int(v),
             )
         )
-
-    for instrument_id, symbol in instruments:
-        # Every catalogued instrument is yielded, with an empty list when it
-        # has no bars -- the materialiser depends on seeing it either way.
-        yield symbol, int(instrument_id), grouped.get(int(instrument_id), [])
+    return grouped
 
 
 # ---------------------------------------------------------------------------

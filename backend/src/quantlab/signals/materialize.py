@@ -25,6 +25,7 @@ import json
 import logging
 import sys
 from collections.abc import Iterator
+from itertools import islice
 
 from quantlab.execution import ExecutionConfig, adjustments
 from quantlab.signals.engine import compute_signals
@@ -32,6 +33,9 @@ from quantlab.signals.registry import tradeable_rules
 from quantlab.storage import warehouse
 
 logger = logging.getLogger(__name__)
+
+#: Instruments held in memory at once: one bar-store query's worth.
+ACTION_BATCH = warehouse.BAR_QUERY_CHUNK
 
 
 def canonical_json(obj: object) -> str:
@@ -83,22 +87,21 @@ def iter_signal_bars(
 ) -> Iterator[tuple[str, int, list]]:
     """(symbol, instrument_id, adjusted bars) for every instrument with bars.
 
-    Adjusted one instrument at a time, so the whole catalogue is never held
-    twice; its corporate actions are read once, for all of them.
+    Read and adjusted ACTION_BATCH instruments at a time, so memory follows the
+    batch and not the catalogue; corporate actions are one query per batch.
     """
-    loaded = [row for row in warehouse.iter_symbol_bars(wh, symbols) if row[2]]
-    if not loaded:
-        return
-    start = min(bars[0].date for _, _, bars in loaded)
-    end = max(bars[-1].date for _, _, bars in loaded)
-    actions: dict[str, list[dict]] = {}
-    for row in warehouse.corporate_actions(wh, [symbol for symbol, _, _ in loaded], start, end):
-        actions.setdefault(row["symbol"], []).append(row)
     # The mode a backtest uses unless told otherwise.
     mode = ExecutionConfig().price_adjustment
-    for symbol, instrument_id, bars in loaded:
-        view, _ = adjustments.signal_view({symbol: bars}, actions.get(symbol), mode, end)
-        yield symbol, instrument_id, view[symbol]
+    source = (row for row in warehouse.iter_symbol_bars(wh, symbols) if row[2])
+    while batch := list(islice(source, ACTION_BATCH)):
+        start = min(bars[0].date for _, _, bars in batch)
+        end = max(bars[-1].date for _, _, bars in batch)
+        actions: dict[str, list[dict]] = {}
+        for row in warehouse.corporate_actions(wh, [symbol for symbol, _, _ in batch], start, end):
+            actions.setdefault(row["symbol"], []).append(row)
+        for symbol, instrument_id, bars in batch:
+            view, _ = adjustments.signal_view({symbol: bars}, actions.get(symbol), mode, end)
+            yield symbol, instrument_id, view[symbol]
 
 
 def materialize(
